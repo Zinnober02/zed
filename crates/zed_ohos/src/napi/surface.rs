@@ -320,7 +320,7 @@ pub fn density() -> f32 {
     if cached != 0 {
         return f32::from_bits(cached);
     }
-    let scale = unsafe { backend::ohos_gpui_scale() };
+    let scale = backend::ohos_gpui_scale();
     let density = arkui::display_density(scale);
     SURFACES.density.store(density.to_bits(), Ordering::Relaxed);
     log::info(
@@ -379,7 +379,7 @@ pub fn to_node_local(context: *mut SurfaceContext, x: &mut f32, y: &mut f32) {
         return;
     };
     // 指针按 vp 报，布局偏移按 px 报：先都换成设备像素，再换成 GPUI 的逻辑像素。
-    let scale = unsafe { backend::ohos_gpui_scale() };
+    let scale = backend::ohos_gpui_scale();
     let density = density();
     *x = (*x * density - position.x as f32) / scale;
     *y = (*y * density - position.y as f32) / scale;
@@ -403,8 +403,7 @@ pub fn known(candidate: *mut c_void) -> *mut SurfaceContext {
 pub fn resized(id: &CStr, width: u32, height: u32) {
     let bytes = id.to_bytes();
     if !bytes.is_empty() && width > 0 && height > 0 {
-        // SAFETY: id 是调用方给的、活到调用结束的 C 字符串。
-        unsafe { backend::ohos_gpui_surface_resized(id.as_ptr(), width, height) };
+        backend::ohos_gpui_surface_resized(id.as_ptr(), width, height);
     }
     // 新尺寸下节点在窗口里的位置可能跟着变（标题栏、避让区），缓存重取一次。
     let context = registry()
@@ -434,8 +433,7 @@ pub fn release(id: &CStr) {
     };
     // 摘表之后、放 ArkUI 对象之前，先告诉后端：只放掉 ArkUI 这一侧会让后端的 surface 表
     // 继续拿着这个 id 与一个已经不存在的 native window，它的窗口就一直留在列表里。
-    // SAFETY: id 是调用方给的、活到调用结束的 C 字符串。
-    unsafe { backend::ohos_gpui_surface_destroyed(id.as_ptr()) };
+    backend::ohos_gpui_surface_destroyed(id.as_ptr());
 
     // ArkUI 的那几件由 SurfaceContext 的 Drop 按引用关系的顺序放掉：摘表之后这里
     // 只剩把盒子丢掉。
@@ -583,17 +581,13 @@ unsafe extern "C" fn on_changed(holder: *mut ndk::OH_ArkUI_SurfaceHolder, width:
                 return;
             };
             backend::hand_over_host_ops();
-            // SAFETY: 名字是本地的一块、活到调用结束；window 是这个 surface 的 native
-            // window；日志回调是进程里的一个函数。
-            let rc = unsafe {
-                backend::ohos_gpui_app_main(
-                    name.as_ptr(),
-                    window,
-                    width as u32,
-                    height as u32,
-                    backend::inkstone_rust_log,
-                )
-            };
+            let rc = backend::ohos_gpui_app_main(
+                name.as_ptr(),
+                window,
+                width as u32,
+                height as u32,
+                backend::inkstone_rust_log,
+            );
             log::info(log::BACKEND, &format!("ohos_gpui_app_main returned {rc}"));
         }
         Change::Created(name, window) => {
@@ -607,15 +601,7 @@ unsafe extern "C" fn on_changed(holder: *mut ndk::OH_ArkUI_SurfaceHolder, width:
             let Ok(name) = CString::new(name) else {
                 return;
             };
-            // SAFETY: 名字活到调用结束，window 是这个 surface 的 native window。
-            unsafe {
-                backend::ohos_gpui_surface_created(
-                    name.as_ptr(),
-                    window,
-                    width as u32,
-                    height as u32,
-                )
-            };
+            backend::ohos_gpui_surface_created(name.as_ptr(), window, width as u32, height as u32);
         }
         Change::Resized(name) => {
             log::info(
@@ -628,10 +614,7 @@ unsafe extern "C" fn on_changed(holder: *mut ndk::OH_ArkUI_SurfaceHolder, width:
             let Ok(name) = CString::new(name) else {
                 return;
             };
-            // SAFETY: 名字活到调用结束，两个尺寸是本次事件给的。
-            unsafe {
-                backend::ohos_gpui_surface_resized(name.as_ptr(), width as u32, height as u32)
-            };
+            backend::ohos_gpui_surface_resized(name.as_ptr(), width as u32, height as u32);
         }
         Change::Nothing => {}
     }

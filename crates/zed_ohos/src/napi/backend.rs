@@ -5,31 +5,14 @@
 //!
 //! 每个入口都只做转发，不做空指针检查：后端不接受的参数，这一层也没有更好的处理办法。
 
-use std::os::raw::{c_char, c_void};
+use std::os::raw::c_char;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::napi::log;
 use crate::napi::probe;
 
-/// 后端回调宿主的四件事：窗口操作、查询、关窗答复、放弃查询。
-///
-/// 字段顺序是 ABI：host_bridge.rs 里那张表的字段顺序与这里逐项相同。
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct HostOps {
-    /// 窗口与载荷是两个参数：拼成一个字符串曾让带分隔符的载荷送错窗口。
-    pub window_op: Option<unsafe extern "C" fn(i32, *const c_char, *const c_char) -> i32>,
-    /// 把查询交出去就返回；答案经 host event 与同一个请求号回来，负数表示没接。
-    pub begin_query: Option<unsafe extern "C" fn(i32, *const c_char, *const c_char, i32) -> i32>,
-    /// 平台对一次关窗询问的答复。
-    pub answer_close: Option<unsafe extern "C" fn(*const c_char, bool)>,
-    /// 调用方放弃了这次查询，选过的请求号可以忘掉。
-    pub forget_query: Option<unsafe extern "C" fn(i32)>,
-}
-
-// 表里全是函数指针，可以在任何线程上读。
-unsafe impl Send for HostOps {}
-unsafe impl Sync for HostOps {}
+/// 后端回调宿主的四件事。定义在 gpui_ohos 里，这一层按它填表。
+pub use gpui_ohos::HostOps;
 
 /// 这一层拥有的全部跨事件状态：第一次加载之前登记进来的宿主表。
 struct Backend {
@@ -40,44 +23,16 @@ static BACKEND: Backend = Backend {
     registered_host_ops: AtomicUsize::new(0),
 };
 
-// 后端导出的入口。
-unsafe extern "C" {
-    pub fn ohos_gpui_app_main(
-        id: *const c_char,
-        window: *mut c_void,
-        width: u32,
-        height: u32,
-        log: gpui_ohos::LogFn,
-    ) -> i32;
-    pub fn ohos_gpui_tick();
-    pub fn ohos_gpui_surface_created(
-        id: *const c_char,
-        window: *mut c_void,
-        width: u32,
-        height: u32,
-    );
-    pub fn ohos_gpui_surface_resized(id: *const c_char, width: u32, height: u32);
-    pub fn ohos_gpui_surface_destroyed(id: *const c_char);
-    pub fn ohos_gpui_pointer_down(id: *const c_char, x: f32, y: f32, button: u32);
-    pub fn ohos_gpui_pointer_up(id: *const c_char, x: f32, y: f32, button: u32);
-    pub fn ohos_gpui_pointer_move(id: *const c_char, x: f32, y: f32);
-    pub fn ohos_gpui_pointer_move_at(
-        id: *const c_char,
-        x: f32,
-        y: f32,
-        device_ns: i64,
-        arrival_ns: i64,
-    );
-    pub fn ohos_gpui_long_press(id: *const c_char, x: f32, y: f32);
-    pub fn ohos_gpui_scroll(id: *const c_char, x: f32, y: f32, dx: f32, dy: f32, phase: i32);
-    pub fn ohos_gpui_key_event(id: *const c_char, action: i32, code: i32, unicode: i32);
-    pub fn ohos_gpui_key_pre_ime(id: *const c_char, action: i32, code: i32, unicode: i32) -> i32;
-    pub fn ohos_gpui_set_root_dir(path: *const c_char);
-    pub fn ohos_gpui_scale() -> f32;
-    pub fn ohos_gpui_host_event(kind: i32, arg: *const c_char);
-    pub fn ohos_gpui_should_close_window(id: *const c_char) -> bool;
-    pub fn ohos_gpui_set_host_ops(ops: *const HostOps);
-}
+// 后端的入口全在这个 crate 里：host_abi.rs 与 zed_ohos.rs 定义，这一层直接调。
+// 它们在 gpui_ohos 与这一层之间不构成边界，所以既没有 extern 声明，也没有跨语言的数值转换。
+pub use crate::host_abi::{
+    ohos_gpui_host_event, ohos_gpui_key_event, ohos_gpui_key_pre_ime, ohos_gpui_long_press,
+    ohos_gpui_pointer_down, ohos_gpui_pointer_move, ohos_gpui_pointer_move_at,
+    ohos_gpui_pointer_up, ohos_gpui_scale, ohos_gpui_scroll, ohos_gpui_set_host_ops,
+    ohos_gpui_set_root_dir, ohos_gpui_should_close_window, ohos_gpui_surface_created,
+    ohos_gpui_surface_destroyed, ohos_gpui_surface_resized, ohos_gpui_tick,
+};
+pub use crate::ohos_gpui_app_main;
 
 /// 在第一次加载之前登记这张表：加载完成后把它交给后端。
 ///

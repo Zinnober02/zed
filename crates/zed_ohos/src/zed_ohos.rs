@@ -169,9 +169,8 @@ fn adopt_user_shell_environment(shell: &str, log: LogFn) {
         ),
     );
 }
-/// Called by the host from OnSurfaceCreated.
-#[unsafe(no_mangle)]
-pub extern "C" fn ohos_gpui_app_main(
+/// 一个 surface 的首帧：装上环境、跑起后端主入口。由 surface.rs 调用。
+pub fn ohos_gpui_app_main(
     id: *const c_char,
     window: *mut c_void,
     width: u32,

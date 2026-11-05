@@ -857,7 +857,7 @@ pub fn release_host(id: &[u8]) {
         retire(&released);
     }
     // 窗口不在了；请求一帧把还剩下的东西重画一遍。
-    unsafe { backend::ohos_gpui_tick() };
+    backend::ohos_gpui_tick();
     let main = sinks().main.clone();
     log::info(
         log::HOST,
@@ -919,8 +919,7 @@ pub fn should_close_window(env: *mut c_void, id: &[u8]) -> Result<*mut c_void, &
         return Ok(promise);
     };
     // 平台线程回答，并且在这期间继续跑队列、输入与帧。
-    // SAFETY: 名字是本地建好的、活到调用结束。
-    let queued = unsafe { backend::ohos_gpui_should_close_window(asked.as_ptr()) };
+    let queued = backend::ohos_gpui_should_close_window(asked.as_ptr());
     log::info(
         log::HOST,
         &format!(
@@ -942,8 +941,7 @@ pub fn send(kind: i32, payload: &[u8]) {
     let Ok(text) = CString::new(&payload[..end]) else {
         return;
     };
-    // SAFETY: 文本是本地建好的、活到调用结束。
-    unsafe { backend::ohos_gpui_host_event(kind, text.as_ptr()) };
+    backend::ohos_gpui_host_event(kind, text.as_ptr());
 }
 
 /// 把一条宿主事件交给后端，入口形状与 C++ 侧的 host_bridge::Send 相同。

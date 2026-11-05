@@ -147,8 +147,7 @@ fn activate_home_grant(root: &CStr) {
 /// 路径只是沙箱根目录，把它写进 HOME 会让用户装在自己家目录下的东西对每个子进程都不可见。
 pub fn set_root_dir(path: &CStr) {
     log::info(log::ENV, &format!("setRootDir {}", path.to_string_lossy()));
-    // SAFETY: path 是调用方给出的、活到本次调用结束的 C 字符串。
-    unsafe { backend::ohos_gpui_set_root_dir(path.as_ptr()) };
+    backend::ohos_gpui_set_root_dir(path.as_ptr());
     // 这台设备自带的 git 不读家目录的配置文件，但认环境里给的配置，而编辑器派生的每个
     // 子进程都会继承它。没有这一条，git 会拒绝碰任何属于用户的仓库——也就是编辑器打开的
     // 每一个仓库。
