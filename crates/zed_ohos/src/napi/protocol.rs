@@ -43,8 +43,6 @@ pub mod status {
     pub const BAD_REQUEST: i32 = -5;
     /// 查询没能投进页面的队列，不会有答案。
     pub const DROPPED: i32 = -8;
-    /// 后端没有宿主事件的出口，答案无处可送。
-    pub const NO_CHANNEL: i32 = -10;
 }
 
 /// 没有答案可交时贴上去的那一段：载荷的第三段是一份 JSON 文档，null 就是"没有答案"。

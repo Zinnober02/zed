@@ -222,13 +222,14 @@ fn handle_key_event(
     if event_type == ndk::INKSTONE_EVENT_KEY_PRE_IME {
         // 可选入口缺省返回 0（不消费），调用点不必判空。
         // SAFETY: id 是 NUL 结尾的 C 字符串，活到本次调用结束；签名取自同一张宿主表，缺省那一份不消费。
-        let consumed = unsafe { backend::key_pre_ime()(id.as_ptr(), action, code, unicode) };
+        let consumed =
+            unsafe { backend::ohos_gpui_key_pre_ime(id.as_ptr(), action, code, unicode) };
         if consumed != 0 {
             arkui::input_consume(input);
         }
     } else {
         // SAFETY: id 同上；这个入口没有返回值，调用点不必判空。
-        unsafe { backend::key()(id.as_ptr(), action, code, unicode) };
+        unsafe { backend::ohos_gpui_key_event(id.as_ptr(), action, code, unicode) };
     }
     true
 }
@@ -254,10 +255,10 @@ fn emit_touch_scroll(target: &Target, x: f32, y: f32, phase: i32) {
         return;
     }
     // 滚动增量按 vp 报；换成 GPUI 的逻辑像素。
-    let ratio = surface::density() / backend::scale();
+    let ratio = surface::density() / unsafe { backend::ohos_gpui_scale() };
     let id = target.id().as_ptr();
     // SAFETY: id 是 NUL 结尾的 C 字符串，活到本次调用结束。
-    unsafe { backend::scroll()(id, x, y, dx * ratio, dy * ratio, phase) };
+    unsafe { backend::ohos_gpui_scroll(id, x, y, dx * ratio, dy * ratio, phase) };
 }
 
 /// 按下之后、判出意图之前，这条流该不该变成滚动或者长按。
@@ -293,7 +294,7 @@ fn resolve_touch_intent(target: &Target, x: f32, y: f32) {
             };
             let id = target.id().as_ptr();
             // SAFETY: id 同上，两个落点都是本地读出来的数。
-            unsafe { backend::long_press()(id, start_x, start_y) };
+            unsafe { backend::ohos_gpui_long_press(id, start_x, start_y) };
         }
         TouchIntent::Unknown => {}
     }
@@ -372,7 +373,7 @@ fn handle_touch_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
             return true;
         }
         // SAFETY: id 是 NUL 结尾的 C 字符串，活到本次调用结束。
-        unsafe { backend::pointer_move()(id, x, y) };
+        unsafe { backend::ohos_gpui_pointer_move(id, x, y) };
         return true;
     }
     if action == ndk::INKSTONE_INPUT_TOUCH_ACTION_UP as i32
@@ -393,16 +394,16 @@ fn handle_touch_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
         }
         if intent == TouchIntent::Select {
             // SAFETY: 同上。
-            unsafe { backend::pointer_up()(id, x, y, TOUCH_BUTTON) };
+            unsafe { backend::ohos_gpui_pointer_up(id, x, y, TOUCH_BUTTON) };
             return true;
         }
         // 没超过任何阈值：这是一次轻点。补一对按下与抬起，编辑器因此把光标挪到手指落下
         // 的地方。位置用按下时的那个：抬起时手指往往会滑开几个像素，用抬起的位置会让光标
         // 落在词的后半截甚至下一个词上。
         // SAFETY: 同上。
-        unsafe { backend::pointer_down()(id, start_x, start_y, TOUCH_BUTTON) };
+        unsafe { backend::ohos_gpui_pointer_down(id, start_x, start_y, TOUCH_BUTTON) };
         // SAFETY: 同上。
-        unsafe { backend::pointer_up()(id, x, y, TOUCH_BUTTON) };
+        unsafe { backend::ohos_gpui_pointer_up(id, x, y, TOUCH_BUTTON) };
         return true;
     }
     false
@@ -474,7 +475,7 @@ fn handle_mouse_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
             history_span_ns,
         });
         // SAFETY: id 同上，两个时刻都是本地读出来的数。
-        unsafe { backend::pointer_move_at()(id, x, y, device_ns, arrival_ns) };
+        unsafe { backend::ohos_gpui_pointer_move_at(id, x, y, device_ns, arrival_ns) };
         return true;
     }
     if action == ndk::INKSTONE_INPUT_MOUSE_ACTION_PRESS as i32 {
@@ -491,7 +492,7 @@ fn handle_mouse_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
             return false;
         }
         // SAFETY: id 是 NUL 结尾的 C 字符串，活到本次调用结束。
-        unsafe { backend::pointer_down()(id, x, y, button) };
+        unsafe { backend::ohos_gpui_pointer_down(id, x, y, button) };
         target.with(|state| state.held = true);
         return true;
     }
@@ -511,7 +512,7 @@ fn handle_mouse_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
             return false;
         }
         // SAFETY: 同上。
-        unsafe { backend::pointer_up()(id, x, y, button) };
+        unsafe { backend::ohos_gpui_pointer_up(id, x, y, button) };
         target.with(|state| state.held = false);
         return true;
     }
@@ -592,7 +593,7 @@ fn handle_click_event(target: Option<&Target>) -> bool {
     };
     let id = target.id().as_ptr();
     // SAFETY: id 是 NUL 结尾的 C 字符串，活到本次调用结束。
-    unsafe { backend::pointer_up()(id, last_x, last_y, 0) };
+    unsafe { backend::ohos_gpui_pointer_up(id, last_x, last_y, 0) };
     true
 }
 
@@ -660,10 +661,10 @@ fn handle_axis_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) ->
         ),
     );
     // 轴的增量同样按 vp 报；换成 GPUI 的逻辑像素。
-    let ratio = surface::density() / backend::scale();
+    let ratio = surface::density() / unsafe { backend::ohos_gpui_scale() };
     let id = target.id().as_ptr();
     // SAFETY: id 是 NUL 结尾的 C 字符串，活到本次调用结束。
-    unsafe { backend::scroll()(id, x, y, dx as f32 * ratio, dy as f32 * ratio, phase) };
+    unsafe { backend::ohos_gpui_scroll(id, x, y, dx as f32 * ratio, dy as f32 * ratio, phase) };
     true
 }
 
@@ -752,6 +753,6 @@ pub unsafe fn check_long_press() {
             &format!("long press id={}", id.to_string_lossy()),
         );
         // SAFETY: id 是本地这一份的 C 字符串，活到本次调用结束。
-        unsafe { backend::long_press()(id.as_ptr(), start_x, start_y) };
+        unsafe { backend::ohos_gpui_long_press(id.as_ptr(), start_x, start_y) };
     }
 }

@@ -82,7 +82,7 @@ unsafe extern "C" fn on_vsync(_timestamp: c_longlong, _data: *mut std::os::raw::
     // SAFETY: 这个入口不收指针，也没有跨过 FFI 的借用。
     unsafe { input::check_long_press() };
     // 帧归平台线程所有；这里只说明显示已经准备好一幅。
-    backend::tick();
+    unsafe { backend::ohos_gpui_tick() };
     let handle = pump().handle;
     // 回调自己也要记：下一拍照旧从这个源发出。
     // SAFETY: 句柄要么为空（调用点在下面判过），要么是这个源自己；回调与数据都是静态的。
@@ -96,7 +96,7 @@ unsafe extern "C" fn on_vsync(_timestamp: c_longlong, _data: *mut std::os::raw::
 /// 交互之后尽快画一帧，而不等下个刷新点；同一帧内的多次请求合并成一次。
 pub fn request() {
     // 平台线程负责画，叫它一声就是整个请求。帧不会堆积：来多少请求它也只画一帧。
-    backend::tick();
+    unsafe { backend::ohos_gpui_tick() };
 }
 
 /// 给 vsync 源设一个帧率范围（宿主从显示支持的档位里挑）；非法值只记一行 warn。

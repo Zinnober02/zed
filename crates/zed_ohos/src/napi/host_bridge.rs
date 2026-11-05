@@ -566,14 +566,6 @@ unsafe extern "C" fn begin_query(
             protocol::status::BAD_REQUEST,
         );
     }
-    // 先把出口取出来：没有出口，把查询接下来只会让它欠着的那个调用者一直等。
-    if backend::host_event().is_none() {
-        return refuse(
-            "no channel to answer a query",
-            op,
-            protocol::status::NO_CHANNEL,
-        );
-    }
     let id_text = text(id);
     let Some(sink) = sink_for(&id_text) else {
         return refuse(
@@ -865,7 +857,7 @@ pub fn release_host(id: &[u8]) {
         retire(&released);
     }
     // 窗口不在了；请求一帧把还剩下的东西重画一遍。
-    backend::tick();
+    unsafe { backend::ohos_gpui_tick() };
     let main = sinks().main.clone();
     log::info(
         log::HOST,
@@ -897,8 +889,7 @@ pub fn should_close_window(env: *mut c_void, id: &[u8]) -> Result<*mut c_void, &
     }
     let name = shown(id);
     let sink = sink_for_env(env);
-    let ask = backend::should_close();
-    if id.is_empty() || sink.is_none() || ask.is_none() {
+    if id.is_empty() || sink.is_none() {
         // 没有窗口，或者没有能回答的通道：放行这次关闭。拒绝会把一个关不掉的窗口留在
         // 用户面前，而这条路径上已经没有应用状态可问。
         log::warn(
@@ -916,7 +907,7 @@ pub fn should_close_window(env: *mut c_void, id: &[u8]) -> Result<*mut c_void, &
         }
         return Ok(promise);
     }
-    let (sink, ask) = (sink.unwrap(), ask.unwrap());
+    let sink = sink.unwrap();
     {
         let mut table = close_questions();
         table.entry(id.to_vec()).or_default().push(PendingClose {
@@ -929,7 +920,7 @@ pub fn should_close_window(env: *mut c_void, id: &[u8]) -> Result<*mut c_void, &
     };
     // 平台线程回答，并且在这期间继续跑队列、输入与帧。
     // SAFETY: 名字是本地建好的、活到调用结束。
-    let queued = unsafe { ask(asked.as_ptr()) };
+    let queued = unsafe { backend::ohos_gpui_should_close_window(asked.as_ptr()) };
     log::info(
         log::HOST,
         &format!(
@@ -942,17 +933,6 @@ pub fn should_close_window(env: *mut c_void, id: &[u8]) -> Result<*mut c_void, &
 
 /// 把一条宿主事件交给后端：种类取自 protocol::event，载荷是这条事件的正文。
 pub fn send(kind: i32, payload: &[u8]) {
-    let Some(host_event) = backend::host_event() else {
-        // 宿主事件的出口是可选符号，没有它这条事件就无处可送。事件里既有每帧都可能来的
-        // 悬停，也有一次查询的答案，所以这一行与其它宿主失败共用同一个限频器。
-        if host().failure.allow() {
-            log::warn(
-                log::HOST,
-                &format!("host event {kind} went nowhere: no backend channel"),
-            );
-        }
-        return;
-    };
     // 载荷里出现 NUL 时按 C 字符串的规矩在它那里截断：这条通道对面一直收的是 C 字符串，
     // 整条丢掉会让一次查询永远等不到答案。
     let end = payload
@@ -963,7 +943,7 @@ pub fn send(kind: i32, payload: &[u8]) {
         return;
     };
     // SAFETY: 文本是本地建好的、活到调用结束。
-    unsafe { host_event(kind, text.as_ptr()) };
+    unsafe { backend::ohos_gpui_host_event(kind, text.as_ptr()) };
 }
 
 /// 把一条宿主事件交给后端，入口形状与 C++ 侧的 host_bridge::Send 相同。
