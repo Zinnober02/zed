@@ -8,10 +8,11 @@ license = "GPL-3.0-or-later"
 [lints]
 workspace = true
 
-# OHOS entry point: the HAP host loads this cdylib and calls
-# ohos_gpui_app_main once the XComponent surface exists.
+# OHOS entry point: 这个 cdylib 就是 libinkstone.so，ArkTS 直接 import 它。
+# NAPI 层也在这一侧（src/napi/），因此没有第二个动态库，也没有 dlopen/dlsym：
+# 符号取不到时 dlsym 只会静默换成空操作，界面上表现为点击与滚动完全没反应。
 [lib]
-name = "zed_ohos"
+name = "inkstone"
 path = "src/zed_ohos.rs"
 crate-type = ["cdylib", "lib"]
 

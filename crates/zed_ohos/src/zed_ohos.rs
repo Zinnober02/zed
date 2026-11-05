@@ -7,6 +7,7 @@
 //! surface, Zed builds its application on it, and the host drives the frames.
 
 mod host_abi;
+mod napi;
 
 use std::ffi::{CStr, c_char, c_void};
 use std::path::Path;

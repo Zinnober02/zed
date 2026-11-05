@@ -32,8 +32,8 @@ pub use vk::LogFn;
 pub use host::HostOps;
 
 /// schema 生成的字段常量（gen-protocol.py 的产物）。读写点用它取 JSON 的键，
-/// 字段名就不再有三处手写。
-pub(crate) use protocol_fields::fields;
+/// 字段名就不再有三处手写。NAPI 层拼应答载荷时也用它。
+pub use protocol_fields::fields;
 
 /// 用生成的字段常量拼一份 JSON 对象文本。
 ///
@@ -162,10 +162,12 @@ pub(crate) fn platform_queue() -> &'static PlatformQueue {
 
 impl PlatformQueue {
     fn push_job(&self, job: PlatformJob) {
-        self.queued
+        let mut guard = self
+            .queued
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push_back(Queued::Job(job));
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.push_back(Queued::Job(job));
+        drop(guard);
         self.wake.notify_all();
     }
 
@@ -322,6 +324,7 @@ static RECOVERED_PANICS: Mutex<(u64, Option<Instant>)> = Mutex::new((0, None));
 /// the step it came from.
 fn run_platform_step(stage: &str, step: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)).is_err() {
+        vk::log(&format!("[gpui_ohos] panic caught in {stage}; continuing"));
         report_recovered_panic(stage);
     }
 }
@@ -398,13 +401,16 @@ where
                 let entries = platform_queue().take(Duration::from_millis(500));
                 let waited = waited_from.elapsed();
                 let queued = entries.len() as u32;
+
                 // 派发了多少条移动：与 `merged` 相对，才看得出合并省掉了几成。
                 let mut moves = 0u32;
                 let jobs_started = Instant::now();
                 for entry in entries {
                     let started = Instant::now();
                     match entry {
-                        Queued::Job(job) => run_platform_step("a queued job", || job(&platform)),
+                        Queued::Job(job) => {
+                            run_platform_step("a queued job", || job(&platform));
+                        }
                         Queued::Move(event) => {
                             moves += 1;
                             run_platform_step("a pointer move", || dispatch_move(&platform, event));
@@ -995,12 +1001,14 @@ pub fn pointer_move_at(id: &str, x: f32, y: f32, device_ns: i64, arrival_ns: i64
     }
 }
 
+
 /// 派发一条指针移动。命中哪个窗口由宿主决定，见 `pointer_move_at`。
 pub(crate) fn dispatch_move(platform: &Rc<OhosPlatform>, event: MoveEvent) {
     input_probe::note_dispatch(event.arrival_ns);
     // 一秒内到达的移动可能不止一条：坐标换算只算一次，窗口可能不止一个。
     let position = crate::point(logical(event.x), logical(event.y));
-    for window in platform.route_targets(&event.id) {
+    let targets = platform.route_targets(&event.id);
+    for window in targets {
         window.pointer_move(position);
     }
 }

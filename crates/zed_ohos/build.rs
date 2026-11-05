@@ -7,6 +7,22 @@ fn main() {
             .file("src/musl_stubs.c")
             .compile("ohos_musl_stubs");
     }
+    // NAPI 与 ArkUI 的那几个库要显式链进来：cargo 只把 Rust 侧引用到的 C 符号留给
+    // 加载器，而这类系统库不在 rustc 的默认链接集里，缺了它们的直接后果是
+    // napi_module_register 没有提供者，ArkTS 侧 import 拿到 undefined。
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("ohos") {
+        for library in [
+            "ace_napi.z",
+            "ace_ndk.z",
+            "hilog_ndk.z",
+            "native_window",
+            "native_vsync",
+            "native_display_manager",
+            "ohfileshare",
+        ] {
+            println!("cargo:rustc-link-lib=dylib={library}");
+        }
+    }
     // 指纹只有一个来源：workflow 算好之后经 OHOS_RUST_FP 传进来。没有它就是手工编译的
     // 产物，不是 workflow 编的；留空让宿主那个判据当场认出来。这里不再自己算一遍 ——
     // 两边的算法只要有一处分叉（宿主还带 profile 后缀），库里的值与它算出的值就永远

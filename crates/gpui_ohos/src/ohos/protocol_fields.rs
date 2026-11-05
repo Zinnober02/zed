@@ -2,7 +2,7 @@
 //
 // 字段名只有这份文件里出现字面量；读写点一律引用 fields:: 的常量。
 
-pub(crate) mod fields {
+pub mod fields {
     /// pick_paths (op 12, 请求)
     pub const DIRECTORIES: &str = "directories";
     /// pick_new_path (op 13, 请求)
