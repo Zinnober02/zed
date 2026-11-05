@@ -141,6 +141,34 @@ impl SurfaceContext {
     }
 }
 
+/// 按引用关系的顺序放 ArkUI 对象。
+///
+/// 顺序是 ABI 的一部分，写在类型上而不是调用点上：节点先注销它登记的十个事件，再从
+/// content 上摘下来；holder 要在 callback 之后放，callback 又要在 holder 之前摘；最后
+/// 才是节点自己。写成 Drop 之后，任何一条释放路径都不会漏掉其中一步，也不会把顺序写错。
+impl Drop for SurfaceContext {
+    fn drop(&mut self) {
+        if !self.node.is_null() {
+            for event in node_events() {
+                arkui::node_unregister_event(self.node, entry_api(), event);
+            }
+            if !self.content.is_null() {
+                arkui::node_content_remove_node(self.content, self.node);
+            }
+        }
+        if !self.holder.is_null() {
+            if !self.callback.is_null() {
+                arkui::surface_holder_remove_callback(self.holder, self.callback);
+                arkui::surface_callback_dispose(self.callback);
+            }
+            arkui::surface_holder_dispose(self.holder);
+        }
+        if !self.node.is_null() {
+            arkui::node_dispose(self.node, entry_api());
+        }
+    }
+}
+
 /// 表里的一条：上下文住在它自己的盒子里，地址因此不随表增删而变。
 struct Entry {
     context: Box<SurfaceContext>,
@@ -316,25 +344,15 @@ pub fn release(id: &CStr) {
     let Some(entry) = entry else {
         return;
     };
-    let surface = entry.context;
     // 摘表之后、放 ArkUI 对象之前，先告诉后端：只放掉 ArkUI 这一侧会让后端的 surface 表
     // 继续拿着这个 id 与一个已经不存在的 native window，它的窗口就一直留在列表里。
     let destroyed = backend::destroyed();
     // SAFETY: id 是调用方给的、活到调用结束的 C 字符串。
     unsafe { destroyed(id.as_ptr()) };
 
-    for event in node_events() {
-        arkui::node_unregister_event(surface.node, entry_api(), event);
-    }
-    arkui::node_content_remove_node(surface.content, surface.node);
-    if !surface.holder.is_null() {
-        if !surface.callback.is_null() {
-            arkui::surface_holder_remove_callback(surface.holder, surface.callback);
-            arkui::surface_callback_dispose(surface.callback);
-        }
-        arkui::surface_holder_dispose(surface.holder);
-    }
-    arkui::node_dispose(surface.node, entry_api());
+    // ArkUI 的那几件由 SurfaceContext 的 Drop 按引用关系的顺序放掉：摘表之后这里
+    // 只剩把盒子丢掉。
+    drop(entry);
     log::info(
         log::SURFACE,
         &format!("released id={}", id.to_string_lossy()),
@@ -591,25 +609,30 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
         ),
     );
 
+    // 从这里开始句柄交给一个 SurfaceContext：后面任何一步失败都由它的 Drop 按顺序放掉，
+    // 不再有"哪条失败路径漏掉了哪一步"这种问题。
+    let mut entry = Box::new(SurfaceContext::new(name.clone(), content));
+    entry.node = node;
+
     let holder = arkui::surface_holder_create(node);
     if holder.is_null() {
         log::error(
             log::SURFACE,
             &format!("no surface holder for {}", id.to_string_lossy()),
         );
-        arkui::node_dispose(node, node_api);
         return;
     }
+    entry.holder = holder;
+
     let callback = arkui::surface_callback_create();
     if callback.is_null() {
         log::error(
             log::SURFACE,
             &format!("no surface callback for {}", id.to_string_lossy()),
         );
-        arkui::surface_holder_dispose(holder);
-        arkui::node_dispose(node, node_api);
         return;
     }
+    entry.callback = callback;
     // 校验到这里全部通过，剩下的步骤不会再失败：帧循环从这一刻开始跑。提前启动的话，
     // 一次注定失败的调用也会把循环点起来，之后每帧都在画一张并不存在的 surface。
     frame::ensure_started();
@@ -617,10 +640,6 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
     arkui::surface_callback_set_changed(callback, Some(on_changed));
     arkui::surface_callback_set_destroyed(callback, Some(on_destroyed));
 
-    let mut entry = Box::new(SurfaceContext::new(name.clone(), content));
-    entry.node = node;
-    entry.holder = holder;
-    entry.callback = callback;
     // 盒子已经分配好，之后 Box 本身在表里搬动也不会改变里面那个对象的地址。
     let context: *mut SurfaceContext = &mut *entry;
     {
