@@ -55,6 +55,101 @@ pub enum TouchIntent {
     Select = 2,
 }
 
+/// ArkUI 的 surface holder 句柄。
+///
+/// 盒子外面是裸指针，盒子里的类型说清了它归谁：holder 由本侧销毁，销毁动作写在 Drop
+/// 里，调用点拿到的因此是一个有确定释放时机的值，凡是持有它的地方都要一并管住顺序。
+pub struct Holder {
+    raw: *mut ndk::OH_ArkUI_SurfaceHolder,
+    /// 挂在这个 holder 上的回调。它要先摘再放，而 holder 自己要在它之后放，所以把
+    /// 回调放在 holder 的字段里，由声明顺序决定这两步的先后。
+    callback: Option<Callback>,
+}
+
+impl Holder {
+    /// 底下那个句柄。表里按它找记录。
+    pub fn raw(&self) -> *mut ndk::OH_ArkUI_SurfaceHolder {
+        self.raw
+    }
+
+    /// 给一个节点建 holder；建不出来时给 None。
+    pub fn create(node: ndk::ArkUI_NodeHandle) -> Option<Holder> {
+        let raw = arkui::surface_holder_create(node);
+        if raw.is_null() {
+            return None;
+        }
+        Some(Holder {
+            raw,
+            callback: None,
+        })
+    }
+
+    /// 从这个 holder 上把回调摘掉并放掉。卸下之后 holder 只剩自己。
+    pub fn remove_callback(&mut self) {
+        let Some(callback) = self.callback.take() else {
+            return;
+        };
+        // 先摘再放：直接放掉会让 holder 拿着一个已经释放的回调。
+        arkui::surface_holder_remove_callback(self.raw, callback.raw());
+        drop(callback);
+    }
+
+    /// 把回调挂上去。之前挂的那个先摘掉，一个 holder 只认一条。
+    pub fn attach(&mut self, callback: Callback) {
+        self.remove_callback();
+        arkui::surface_holder_add_callback(self.raw, callback.raw());
+        self.callback = Some(callback);
+    }
+
+    /// 把这块 native window 交出去。回调里用它把窗口递给后端。
+    pub fn native_window(&self) -> *mut c_void {
+        arkui::surface_native_window(self.raw)
+    }
+
+    /// 让这个 holder 记住某个地址。节点的用户数据就是那个地址。
+    pub fn set_user_data(&self, data: *mut c_void) {
+        arkui::surface_holder_set_user_data(self.raw, data);
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        // 先摘回调再放 holder：反过来的话 holder 释放之后回调还挂在它上面。
+        self.remove_callback();
+        arkui::surface_holder_dispose(self.raw);
+    }
+}
+
+/// 一个 surface 的回调。三条事件各自对应后端的三个入口。
+pub struct Callback {
+    raw: *mut ndk::OH_ArkUI_SurfaceCallback,
+}
+
+impl Callback {
+    /// 底下那个句柄。摘除与挂上都按它认。
+    pub fn raw(&self) -> *mut ndk::OH_ArkUI_SurfaceCallback {
+        self.raw
+    }
+
+    /// 建一个三条事件都挂好的回调；建不出来时给 None。
+    pub fn create() -> Option<Callback> {
+        let raw = arkui::surface_callback_create();
+        if raw.is_null() {
+            return None;
+        }
+        arkui::surface_callback_set_created(raw, Some(on_created));
+        arkui::surface_callback_set_changed(raw, Some(on_changed));
+        arkui::surface_callback_set_destroyed(raw, Some(on_destroyed));
+        Some(Callback { raw })
+    }
+}
+
+impl Drop for Callback {
+    fn drop(&mut self) {
+        arkui::surface_callback_dispose(self.raw);
+    }
+}
+
 /// 一个窗口的 surface、它的 ArkUI 对象与全部输入状态。
 pub struct SurfaceContext {
     /// 这个 surface 的名字。节点的用户数据就是这个盒子的地址，事件里靠它找回这一条。
@@ -64,10 +159,9 @@ pub struct SurfaceContext {
     /// 是否已经报过首帧：第一个跑后端主入口，其余的只报 surface 已建。
     pub started: bool,
     pub node: ndk::ArkUI_NodeHandle,
-    /// 这三件归本侧销毁：没有它们就没法释放，关掉的窗口会把节点、holder 与回调留在
-    /// 进程里。
-    pub holder: *mut ndk::OH_ArkUI_SurfaceHolder,
-    pub callback: *mut ndk::OH_ArkUI_SurfaceCallback,
+    /// holder 与它上面挂的回调归本侧销毁：没有它们就没法释放，关掉的窗口会把节点、
+    /// holder 与回调留在进程里。回调住在 holder 的字段里，两者一起放。
+    pub holder: Option<Holder>,
     pub content: ndk::ArkUI_NodeContentHandle,
     /// 节点在窗口里的位置（设备像素），指针坐标换算要用。每个事件都去问一次 ArkUI 是
     /// 输入线程上一次同步调用，所以只在会让它改变的时刻取：建 surface、area change、
@@ -116,8 +210,7 @@ impl SurfaceContext {
             window: std::ptr::null_mut(),
             started: false,
             node: std::ptr::null_mut(),
-            holder: std::ptr::null_mut(),
-            callback: std::ptr::null_mut(),
+            holder: None,
             content,
             window_position: None,
             last_x: 0.0,
@@ -156,13 +249,9 @@ impl Drop for SurfaceContext {
                 arkui::node_content_remove_node(self.content, self.node);
             }
         }
-        if !self.holder.is_null() {
-            if !self.callback.is_null() {
-                arkui::surface_holder_remove_callback(self.holder, self.callback);
-                arkui::surface_callback_dispose(self.callback);
-            }
-            arkui::surface_holder_dispose(self.holder);
-        }
+        // holder 与挂在它上面的回调由 Holder 自己的 Drop 放掉；它在这里显式清掉，是为了
+        // 让"先摘回调、再放 holder、最后放节点"这个顺序在读代码时看得见。
+        self.holder = None;
         if !self.node.is_null() {
             arkui::node_dispose(self.node, entry_api());
         }
@@ -411,7 +500,13 @@ fn with_holder<R>(
     let key = table
         .entries
         .iter()
-        .find(|(_, entry)| entry.context.holder == holder)
+        .find(|(_, entry)| {
+            entry
+                .context
+                .holder
+                .as_ref()
+                .is_some_and(|held| held.raw() == holder)
+        })
         .map(|(id, _)| id.clone())?;
     let Registry {
         entries, created, ..
@@ -423,12 +518,15 @@ fn with_holder<R>(
 /// surface 建好了：记下 native window。
 unsafe extern "C" fn on_created(holder: *mut ndk::OH_ArkUI_SurfaceHolder) {
     report_display_refresh_rate();
-    let window = arkui::surface_native_window(holder);
-    let name = with_holder(holder, |_, context| {
-        context.window = window;
-        context.id.to_string_lossy().into_owned()
+    // native window 只有 holder 拿得到，而它只剩这一个时机需要取。
+    let found = with_holder(holder, |_, context| {
+        context.window = context
+            .holder
+            .as_ref()
+            .map_or(std::ptr::null_mut(), Holder::native_window);
+        (context.id.to_string_lossy().into_owned(), context.window)
     });
-    if let Some(name) = name {
+    if let Some((name, window)) = found {
         log::info(
             log::SURFACE,
             &format!("created id={name} window={window:p}"),
@@ -618,34 +716,31 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
     let mut entry = Box::new(SurfaceContext::new(name.clone(), content));
     entry.node = node;
 
-    let holder = arkui::surface_holder_create(node);
-    if holder.is_null() {
+    let Some(mut holder) = Holder::create(node) else {
         log::error(
             log::SURFACE,
             &format!("no surface holder for {}", id.to_string_lossy()),
         );
         return;
-    }
-    entry.holder = holder;
-
-    let callback = arkui::surface_callback_create();
-    if callback.is_null() {
+    };
+    let Some(callback) = Callback::create() else {
         log::error(
             log::SURFACE,
             &format!("no surface callback for {}", id.to_string_lossy()),
         );
         return;
-    }
-    entry.callback = callback;
+    };
+    holder.attach(callback);
+    entry.holder = Some(holder);
     // 校验到这里全部通过，剩下的步骤不会再失败：帧循环从这一刻开始跑。提前启动的话，
     // 一次注定失败的调用也会把循环点起来，之后每帧都在画一张并不存在的 surface。
     frame::ensure_started();
-    arkui::surface_callback_set_created(callback, Some(on_created));
-    arkui::surface_callback_set_changed(callback, Some(on_changed));
-    arkui::surface_callback_set_destroyed(callback, Some(on_destroyed));
 
     // 盒子已经分配好，之后 Box 本身在表里搬动也不会改变里面那个对象的地址。
     let context: *mut SurfaceContext = &mut *entry;
+    if let Some(held) = entry.holder.as_ref() {
+        held.set_user_data(context.cast());
+    }
     {
         let mut table = registry();
         table.addresses.insert(context as usize);
@@ -654,8 +749,6 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
             .insert(name.to_bytes().to_vec(), Entry { context: entry });
     }
 
-    arkui::surface_holder_set_user_data(holder, context.cast());
-    arkui::surface_holder_add_callback(holder, callback);
     arkui::node_add_event_receiver(node, node_api, crate::napi::input::node_event_receiver());
     // 事件的序号没有人读：输入路由只看事件带来的那个上下文地址。
     for event in node_events() {
