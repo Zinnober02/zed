@@ -112,10 +112,7 @@ pub fn input_history_size(event: *const ndk::ArkUI_UIInputEvent) -> u32 {
     unsafe { ndk::OH_ArkUI_PointerEvent_GetHistorySize(event) }
 }
 
-pub fn input_history_event_time(
-    event: *const ndk::ArkUI_UIInputEvent,
-    index: u32,
-) -> i64 {
+pub fn input_history_event_time(event: *const ndk::ArkUI_UIInputEvent, index: u32) -> i64 {
     if event.is_null() {
         return 0;
     }
@@ -123,12 +120,9 @@ pub fn input_history_event_time(
     unsafe { ndk::OH_ArkUI_PointerEvent_GetHistoryEventTime(event, index) }
 }
 
-
 // ---- 节点事件 -----------------------------------------------------------------
 
-pub fn node_event_type(
-    event: *mut ndk::ArkUI_NodeEvent,
-) -> ndk::ArkUI_NodeEventType {
+pub fn node_event_type(event: *mut ndk::ArkUI_NodeEvent) -> ndk::ArkUI_NodeEventType {
     if event.is_null() {
         return 0;
     }
@@ -136,9 +130,7 @@ pub fn node_event_type(
     unsafe { ndk::OH_ArkUI_NodeEvent_GetEventType(event) }
 }
 
-pub fn node_event_user_data(
-    event: *mut ndk::ArkUI_NodeEvent,
-) -> *mut c_void {
+pub fn node_event_user_data(event: *mut ndk::ArkUI_NodeEvent) -> *mut c_void {
     if event.is_null() {
         return std::ptr::null_mut();
     }
@@ -146,9 +138,7 @@ pub fn node_event_user_data(
     unsafe { ndk::OH_ArkUI_NodeEvent_GetUserData(event) }
 }
 
-pub fn node_event_input(
-    event: *mut ndk::ArkUI_NodeEvent,
-) -> *mut ndk::ArkUI_UIInputEvent {
+pub fn node_event_input(event: *mut ndk::ArkUI_NodeEvent) -> *mut ndk::ArkUI_UIInputEvent {
     if event.is_null() {
         return std::ptr::null_mut();
     }
@@ -176,8 +166,9 @@ pub fn node_api() -> *mut ndk::ArkUI_NativeNodeAPI_1 {
     let address = *API.get_or_init(|| {
         let name = c"ArkUI_NativeNodeAPI_1";
         // SAFETY: 名字是静态存储期的 C 字符串；变体编号是 NDK 的常量。
-        let found =
-            unsafe { ndk::OH_ArkUI_QueryModuleInterfaceByName(ndk::INKSTONE_NATIVE_NODE, name.as_ptr()) };
+        let found = unsafe {
+            ndk::OH_ArkUI_QueryModuleInterfaceByName(ndk::INKSTONE_NATIVE_NODE, name.as_ptr())
+        };
         found as usize
     });
     address as *mut ndk::ArkUI_NativeNodeAPI_1
@@ -236,10 +227,7 @@ pub fn node_set_id(
     unsafe { set_attribute(node, api, ndk::INKSTONE_NODE_ID, &item) };
 }
 
-pub fn node_set_focusable(
-    node: ndk::ArkUI_NodeHandle,
-    api: *mut ndk::ArkUI_NativeNodeAPI_1,
-) {
+pub fn node_set_focusable(node: ndk::ArkUI_NodeHandle, api: *mut ndk::ArkUI_NativeNodeAPI_1) {
     let enabled = [ndk::ArkUI_NumberValue { i32_: 1 }];
     let item = ndk::ArkUI_AttributeItem {
         value: enabled.as_ptr(),
@@ -323,10 +311,7 @@ pub fn node_add_event_receiver(
 }
 
 /// 节点在窗口里的位置（设备像素）。取不到时返回 false，out 不动。
-fn layout_position_raw(
-    node: ndk::ArkUI_NodeHandle,
-    out: *mut Position,
-) -> bool {
+fn layout_position_raw(node: ndk::ArkUI_NodeHandle, out: *mut Position) -> bool {
     if node.is_null() || out.is_null() {
         return false;
     }
@@ -354,10 +339,7 @@ pub fn node_layout_position(node: ndk::ArkUI_NodeHandle) -> Option<Position> {
     }
 }
 
-pub fn node_dispose(
-    node: ndk::ArkUI_NodeHandle,
-    api: *mut ndk::ArkUI_NativeNodeAPI_1,
-) {
+pub fn node_dispose(node: ndk::ArkUI_NodeHandle, api: *mut ndk::ArkUI_NativeNodeAPI_1) {
     if api.is_null() || node.is_null() {
         return;
     }
@@ -382,9 +364,7 @@ pub fn surface_native_window(
     unsafe { ndk::OH_ArkUI_XComponent_GetNativeWindow(holder) }.cast()
 }
 
-pub fn surface_holder_create(
-    node: ndk::ArkUI_NodeHandle,
-) -> *mut ndk::OH_ArkUI_SurfaceHolder {
+pub fn surface_holder_create(node: ndk::ArkUI_NodeHandle) -> *mut ndk::OH_ArkUI_SurfaceHolder {
     // SAFETY: 节点由 ArkUI 建，句柄非空时是一个有效节点。
     unsafe { ndk::OH_ArkUI_SurfaceHolder_Create(node) }
 }
@@ -397,17 +377,13 @@ pub fn surface_holder_dispose(holder: *mut ndk::OH_ArkUI_SurfaceHolder) {
     unsafe { ndk::OH_ArkUI_SurfaceHolder_Dispose(holder) };
 }
 
-pub fn surface_holder_set_user_data(
-    holder: *mut ndk::OH_ArkUI_SurfaceHolder,
-    user: *mut c_void,
-) {
+pub fn surface_holder_set_user_data(holder: *mut ndk::OH_ArkUI_SurfaceHolder, user: *mut c_void) {
     if holder.is_null() {
         return;
     }
     // SAFETY: holder 非空。
     unsafe { ndk::OH_ArkUI_SurfaceHolder_SetUserData(holder, user) };
 }
-
 
 pub fn surface_holder_add_callback(
     holder: *mut ndk::OH_ArkUI_SurfaceHolder,
@@ -436,9 +412,7 @@ pub fn surface_callback_create() -> *mut ndk::OH_ArkUI_SurfaceCallback {
     unsafe { ndk::OH_ArkUI_SurfaceCallback_Create() }
 }
 
-pub fn surface_callback_dispose(
-    callback: *mut ndk::OH_ArkUI_SurfaceCallback,
-) {
+pub fn surface_callback_dispose(callback: *mut ndk::OH_ArkUI_SurfaceCallback) {
     if callback.is_null() {
         return;
     }
@@ -535,7 +509,8 @@ pub fn node_content_remove_node(
 pub fn display_density(fallback: f32) -> f32 {
     let mut density = 0.0f32;
     // SAFETY: density 是本地的一块。
-    let result = unsafe { ndk::OH_NativeDisplayManager_GetDefaultDisplayDensityPixels(&mut density) };
+    let result =
+        unsafe { ndk::OH_NativeDisplayManager_GetDefaultDisplayDensityPixels(&mut density) };
     if result != ndk::INKSTONE_DISPLAY_MANAGER_OK || density <= 0.0 {
         return fallback;
     }
@@ -557,5 +532,3 @@ pub fn display_refresh_rate(out: *mut u32) -> bool {
     unsafe { *out = rate };
     true
 }
-
-

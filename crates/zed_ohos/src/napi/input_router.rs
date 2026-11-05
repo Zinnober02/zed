@@ -16,8 +16,8 @@
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -108,7 +108,22 @@ fn hovered_wire(hovered: Option<bool>) -> i32 {
 /// hilog 调用。限频到每秒一行：排查时仍有按键与坐标的样本。
 const MOUSE_REPORT_WINDOW: Duration = Duration::from_millis(1000);
 
-static MOUSE_REPORT: RateLimit = RateLimit::new(MOUSE_REPORT_WINDOW);
+/// 输入路由拥有的全部跨事件状态。
+struct Input {
+    /// 拖动那条路径的日志限频。
+    mouse_report: RateLimit,
+    /// 单调时钟的原点。长按只关心两个时刻的差值，两处都取自这一个。
+    clock_start: Instant,
+}
+
+static INPUT: LazyLock<Input> = LazyLock::new(|| Input {
+    mouse_report: RateLimit::new(MOUSE_REPORT_WINDOW),
+    clock_start: Instant::now(),
+});
+
+fn state() -> &'static Input {
+    &INPUT
+}
 
 /// 手指移动多远才算这条触摸是想滚动，逻辑像素。
 ///
@@ -128,8 +143,7 @@ const TOUCH_BUTTON: u32 = 1;
 
 /// 单调时钟的纳秒。长按只关心两个时刻的差值，两处都取自这一个函数。
 fn now_ns() -> i64 {
-    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-    i64::try_from(START.elapsed().as_nanos()).unwrap_or(i64::MAX)
+    i64::try_from(state().clock_start.elapsed().as_nanos()).unwrap_or(i64::MAX)
 }
 
 /// 被丢掉的一次输入也要留下痕迹，而事件是成串来的：一事件一行会把日志填满。间隔由窗口
@@ -142,7 +156,8 @@ fn log_dropped(
     tool: i32,
     held: bool,
 ) {
-    let Some((allowed, hovered)) = target.with(|state| (state.dropped_input.allow(), state.hovered))
+    let Some((allowed, hovered)) =
+        target.with(|state| (state.dropped_input.allow(), state.hovered))
     else {
         return;
     };
@@ -183,7 +198,11 @@ fn measure_batch(input: *mut ndk::ArkUI_UIInputEvent) -> (u32, i64) {
     }
     let last_ns = arkui::input_history_event_time(input, size - 1);
     let first_ns = arkui::input_history_event_time(input, 0);
-    let span_ns = if last_ns > first_ns { last_ns - first_ns } else { 0 };
+    let span_ns = if last_ns > first_ns {
+        last_ns - first_ns
+    } else {
+        0
+    };
     (size, span_ns)
 }
 /// 键事件：可选入口返回 0 表示不消费，所以只有真正消费了才调 Consume。
@@ -228,8 +247,7 @@ fn emit_touch_scroll(target: &Target, x: f32, y: f32, phase: i32) {
         state.touch_last_x = x;
         state.touch_last_y = y;
         (dx, dy)
-    })
-    else {
+    }) else {
         return;
     };
     if dx == 0.0 && dy == 0.0 && phase != SCROLL_PHASE_END {
@@ -262,8 +280,7 @@ fn resolve_touch_intent(target: &Target, x: f32, y: f32) {
             return TouchIntent::Select;
         }
         TouchIntent::Unknown
-    })
-    else {
+    }) else {
         return;
     };
     match resolved {
@@ -315,11 +332,12 @@ fn handle_touch_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
     let mut y = arkui::input_window_y(input);
     surface::to_node_local(target.context, &mut x, &mut y);
     // 位置先记下来：合成点击要用最后位置，而它也要在丢弃的路径上照样更新。
-    if target.with(|state| {
-        state.last_x = x;
-        state.last_y = y;
-    })
-    .is_none()
+    if target
+        .with(|state| {
+            state.last_x = x;
+            state.last_y = y;
+        })
+        .is_none()
     {
         return false;
     }
@@ -344,7 +362,9 @@ fn handle_touch_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
         if intent == TouchIntent::Unknown {
             resolve_touch_intent(target, x, y);
             // 刚刚判成滚动时那一次增量已经发出去了；判成长按的事件已经由 LongPress 发出。
-            return target.with(|state| state.touch_intent).unwrap_or(TouchIntent::Unknown)
+            return target
+                .with(|state| state.touch_intent)
+                .unwrap_or(TouchIntent::Unknown)
                 != TouchIntent::Unknown;
         }
         if intent == TouchIntent::Scroll {
@@ -364,8 +384,7 @@ fn handle_touch_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
             state.touch_intent = TouchIntent::Unknown;
             state.touch_active = false;
             (intent, state.touch_start_x, state.touch_start_y)
-        })
-        else {
+        }) else {
             return false;
         };
         if intent == TouchIntent::Scroll {
@@ -403,7 +422,7 @@ fn handle_mouse_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
     let Some(target) = target else {
         // 没有上下文：这条事件不属于任何窗口，下面每一条路径都会丢弃它。日志仍然要打，
         // 它记的是这个窗口收到的鼠标事件本身。
-        if MOUSE_REPORT.allow() {
+        if state().mouse_report.allow() {
             log::info(
                 log::INPUT,
                 &format!("mouse action={action} button={button} at {x:.1},{y:.1}"),
@@ -420,12 +439,11 @@ fn handle_mouse_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
         state.last_x = x;
         state.last_y = y;
         (state.held, state.pointer_may_be_here())
-    })
-    else {
+    }) else {
         return false;
     };
     let id = target.id().as_ptr();
-    if MOUSE_REPORT.allow() {
+    if state().mouse_report.allow() {
         log::info(
             log::INPUT,
             &format!("mouse action={action} button={button} at {x:.1},{y:.1}"),
@@ -435,7 +453,14 @@ fn handle_mouse_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
         if !may_be_here && !held {
             // 丢弃：指针不在这个窗口上，也没有按下期间开着的流，后端没收到。屏幕不会因此
             // 改变。
-            log_dropped(target, ndk::INKSTONE_EVENT_MOUSE, action, button, tool, held);
+            log_dropped(
+                target,
+                ndk::INKSTONE_EVENT_MOUSE,
+                action,
+                button,
+                tool,
+                held,
+            );
             return false;
         }
         let arrival_ns = now_ns();
@@ -455,7 +480,14 @@ fn handle_mouse_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
     if action == ndk::INKSTONE_INPUT_MOUSE_ACTION_PRESS as i32 {
         if !may_be_here {
             // 丢弃：指针不在这个窗口上，这次按下不属于它，后端没收到，屏幕不会因此改变。
-            log_dropped(target, ndk::INKSTONE_EVENT_MOUSE, action, button, tool, held);
+            log_dropped(
+                target,
+                ndk::INKSTONE_EVENT_MOUSE,
+                action,
+                button,
+                tool,
+                held,
+            );
             return false;
         }
         // SAFETY: id 是 NUL 结尾的 C 字符串，活到本次调用结束。
@@ -468,7 +500,14 @@ fn handle_mouse_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
     {
         if !held {
             // 丢弃：没有一条由这里开启的流要关，抬起无处可发，屏幕不会因此改变。
-            log_dropped(target, ndk::INKSTONE_EVENT_MOUSE, action, button, tool, held);
+            log_dropped(
+                target,
+                ndk::INKSTONE_EVENT_MOUSE,
+                action,
+                button,
+                tool,
+                held,
+            );
             return false;
         }
         // SAFETY: 同上。
@@ -478,7 +517,14 @@ fn handle_mouse_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
     }
     // 本设备对不带按键的事件报 UI_MOUSE_EVENT_ACTION_UNKNOWN（0）。当成按下会造出没人按过、
     // 也从没释放过的按下。丢弃：后端收不到它，屏幕不会因此改变。
-    log_dropped(target, ndk::INKSTONE_EVENT_MOUSE, action, button, tool, held);
+    log_dropped(
+        target,
+        ndk::INKSTONE_EVENT_MOUSE,
+        action,
+        button,
+        tool,
+        held,
+    );
     false
 }
 
@@ -505,8 +551,7 @@ fn handle_hover_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
         }
         state.hovered = Some(inside);
         true
-    })
-    else {
+    }) else {
         return false;
     };
     if changed {
@@ -533,14 +578,15 @@ fn handle_click_event(target: Option<&Target>) -> bool {
         return false;
     };
     // 位置与 held 一次性取出来并改掉：后端的抬起要用这次记下的位置。
-    let Some((last_x, last_y)) = target.with(|state| {
-        if !state.held {
-            return None;
-        }
-        state.held = false;
-        Some((state.last_x, state.last_y))
-    })
-    .flatten()
+    let Some((last_x, last_y)) = target
+        .with(|state| {
+            if !state.held {
+                return None;
+            }
+            state.held = false;
+            Some((state.last_x, state.last_y))
+        })
+        .flatten()
     else {
         return false;
     };
@@ -674,7 +720,9 @@ pub unsafe fn check_long_press() {
         REPORTED.store(true, Ordering::Relaxed);
         log::error(
             log::INPUT,
-            &format!("long press check runs on {current:?} but its first call was on {FIRST_THREAD:?}"),
+            &format!(
+                "long press check runs on {current:?} but its first call was on {FIRST_THREAD:?}"
+            ),
         );
     }
     // 到点该判成长按的那些：一次遍历处理完，出了锁再发给后端。
@@ -693,14 +741,16 @@ pub unsafe fn check_long_press() {
             // 虽然没动，抖动也可能让 last_x/last_y 走了几个像素。
             state.touch_intent = TouchIntent::Select;
             Some((state.id.clone(), state.touch_start_x, state.touch_start_y))
-        })
-        else {
+        }) else {
             return;
         };
         resolved.push((id, start_x, start_y));
     });
     for (id, start_x, start_y) in resolved {
-        log::info(log::INPUT, &format!("long press id={}", id.to_string_lossy()));
+        log::info(
+            log::INPUT,
+            &format!("long press id={}", id.to_string_lossy()),
+        );
         // SAFETY: id 是本地这一份的 C 字符串，活到本次调用结束。
         unsafe { backend::long_press()(id.as_ptr(), start_x, start_y) };
     }

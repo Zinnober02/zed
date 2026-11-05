@@ -240,8 +240,6 @@ pub fn self_test() -> Option<&'static str> {
     None
 }
 
-
-
 #[cfg(test)]
 mod checks {
     use super::*;

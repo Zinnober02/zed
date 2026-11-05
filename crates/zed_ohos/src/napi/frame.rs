@@ -28,16 +28,27 @@ struct Pump {
 // 句柄只在 ArkUI 线程上建立，之后由回调与导出两侧读；所有读写都在下面那把锁里。
 unsafe impl Send for Pump {}
 
-fn pump() -> MutexGuard<'static, Pump> {
-    static PUMP: Mutex<Pump> = Mutex::new(Pump {
+/// 帧循环拥有的全部跨事件状态：vsync 句柄与它当前想要的刷新率档位。
+struct Frames {
+    pump: Mutex<Pump>,
+}
+
+static FRAMES: Frames = Frames {
+    pump: Mutex::new(Pump {
         handle: std::ptr::null_mut(),
         rate_min: 60,
         rate_max: 120,
         rate_expected: 120,
-    });
+    }),
+};
+
+fn pump() -> MutexGuard<'static, Pump> {
     // 锁里只有几个字段的读写，没有会 panic 的代码；真出现了也要继续跑帧循环，而不是把
     // 一次刷新率查询变成一次进程终止。
-    PUMP.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    FRAMES
+        .pump
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// 回调周期说明合成器实际给了多少刷新率，那是帧率的上界。
@@ -51,7 +62,10 @@ fn report_period(handle: *mut ndk::OH_NativeVSync, when: &str) {
     if result == 0 && period > 0 {
         log::info(
             log::FRAME,
-            &format!("{when} period={period} ns ({} Hz)", NANOSECONDS_PER_SECOND / period),
+            &format!(
+                "{when} period={period} ns ({} Hz)",
+                NANOSECONDS_PER_SECOND / period
+            ),
         );
     } else {
         log::warn(
@@ -94,9 +108,7 @@ pub fn set_rate_range(min: i32, max: i32, expected: i32) {
         state.rate_expected = expected;
         log::info(
             log::FRAME,
-            &format!(
-                "range {min}..{max} expected={expected}"
-            ),
+            &format!("range {min}..{max} expected={expected}"),
         );
     } else {
         log::warn(
@@ -123,7 +135,8 @@ pub fn ensure_started() {
     state.handle = handle;
     report_period(handle, "created");
     // 向合成器要一个快的回调节奏；不这么做这一源就停在面板默认值上，把帧率压住。
-    let ranged = set_expected_rate_range(handle, state.rate_min, state.rate_max, state.rate_expected);
+    let ranged =
+        set_expected_rate_range(handle, state.rate_min, state.rate_max, state.rate_expected);
     if ranged == 0 {
         log::info(
             log::FRAME,
@@ -160,5 +173,3 @@ pub fn rate_range() -> (i32, i32, i32) {
     let state = pump();
     (state.rate_min, state.rate_max, state.rate_expected)
 }
-
-

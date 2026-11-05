@@ -163,24 +163,30 @@ struct Registry {
 // 同上：表的全部内容都可以在锁的保护下跨线程交接。
 unsafe impl Send for Registry {}
 
-static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
-    Mutex::new(Registry {
+/// 这一层拥有的全部跨事件状态：surface 的登记表，以及缓存的显示密度。
+struct Surfaces {
+    registry: Mutex<Registry>,
+    /// f32 的位模式；0 表示还没取过（密度总是大于 0）。
+    density: AtomicU32,
+}
+
+static SURFACES: LazyLock<Surfaces> = LazyLock::new(|| Surfaces {
+    registry: Mutex::new(Registry {
         entries: HashMap::new(),
         addresses: HashSet::new(),
         created: 0,
-    })
+    }),
+    density: AtomicU32::new(0),
 });
 
 /// 表本身。锁里只做哈希表与几个字段的读写，没有会 panic 的代码；真出现了也要继续用
 /// 同一张表，而不是把一次指针查询变成一次进程终止。
 fn registry() -> MutexGuard<'static, Registry> {
-    REGISTRY
+    SURFACES
+        .registry
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
-
-/// 缓存的密度，f32 的位模式；0 表示还没取过（密度总是大于 0）。
-static DENSITY: AtomicU32 = AtomicU32::new(0);
 
 /// 主窗口的 id：没有指名窗口的命令都作用于它。
 pub fn main_id() -> &'static CStr {
@@ -193,13 +199,13 @@ pub fn main_taken() -> bool {
 
 /// vp 与设备像素的换算系数。缓存密度，窗口可能换到另一块屏时由事件清掉。
 pub fn density() -> f32 {
-    let cached = DENSITY.load(Ordering::Relaxed);
+    let cached = SURFACES.density.load(Ordering::Relaxed);
     if cached != 0 {
         return f32::from_bits(cached);
     }
     let scale = backend::scale();
     let density = arkui::display_density(scale);
-    DENSITY.store(density.to_bits(), Ordering::Relaxed);
+    SURFACES.density.store(density.to_bits(), Ordering::Relaxed);
     log::info(
         log::SURFACE,
         &format!("density={density:.6} scale={scale:.6}"),
@@ -208,7 +214,7 @@ pub fn density() -> f32 {
 }
 
 pub fn forget_density() {
-    DENSITY.store(0, Ordering::Relaxed);
+    SURFACES.density.store(0, Ordering::Relaxed);
 }
 
 /// 在表里取出这个上下文，在锁内跑一段只碰它自己字段的代码。
@@ -277,7 +283,6 @@ pub fn known(candidate: *mut c_void) -> *mut SurfaceContext {
     }
 }
 
-
 pub fn resized(id: &CStr, width: u32, height: u32) {
     let bytes = id.to_bytes();
     if !bytes.is_empty() && width > 0 && height > 0 {
@@ -286,7 +291,10 @@ pub fn resized(id: &CStr, width: u32, height: u32) {
         unsafe { resized(id.as_ptr(), width, height) };
     }
     // 新尺寸下节点在窗口里的位置可能跟着变（标题栏、避让区），缓存重取一次。
-    let context = registry().entries.get(bytes).map_or(std::ptr::null_mut(), address_of);
+    let context = registry()
+        .entries
+        .get(bytes)
+        .map_or(std::ptr::null_mut(), address_of);
     if !context.is_null() {
         refresh_window_position(context);
     }
@@ -358,11 +366,7 @@ fn node_events() -> [ndk::ArkUI_NodeEventType; 10] {
 /// 先把地址拷出来再逐个访问：访问者会一直调到后端去（长按超时那一路就是），而那一路
 /// 有可能回到这张表上；握着表去调它就是把一次加锁变成一次死锁。
 pub fn for_each(mut visit: impl FnMut(*mut SurfaceContext)) {
-    let contexts: Vec<*mut SurfaceContext> = registry()
-        .entries
-        .values()
-        .map(address_of)
-        .collect();
+    let contexts: Vec<*mut SurfaceContext> = registry().entries.values().map(address_of).collect();
     for context in contexts {
         visit(context);
     }
@@ -409,7 +413,10 @@ unsafe extern "C" fn on_created(holder: *mut ndk::OH_ArkUI_SurfaceHolder) {
         context.id.to_string_lossy().into_owned()
     });
     if let Some(name) = name {
-        log::info(log::SURFACE, &format!("created id={name} window={window:p}"));
+        log::info(
+            log::SURFACE,
+            &format!("created id={name} window={window:p}"),
+        );
     }
 }
 
@@ -426,11 +433,7 @@ enum Change {
 }
 
 /// surface 变了尺寸：第一幅启动后端主入口，之后的只报已建，已启动的再变则报尺寸变化。
-unsafe extern "C" fn on_changed(
-    holder: *mut ndk::OH_ArkUI_SurfaceHolder,
-    width: u64,
-    height: u64,
-) {
+unsafe extern "C" fn on_changed(holder: *mut ndk::OH_ArkUI_SurfaceHolder, width: u64, height: u64) {
     // 三种去向：这一次是首帧（跑后端主入口）、这个 surface 第一次出现（报已建）、
     // 已经启动过的又变尺寸（报尺寸变化）。判定在锁里做完，剩下的调用都在锁外。
     let Some(decision) = with_holder(holder, |created, context| {
@@ -457,7 +460,10 @@ unsafe extern "C" fn on_changed(
         Change::First(name, window) => {
             log::info(
                 log::SURFACE,
-                &format!("changed id={} {width}x{height}", String::from_utf8_lossy(&name)),
+                &format!(
+                    "changed id={} {width}x{height}",
+                    String::from_utf8_lossy(&name)
+                ),
             );
             let Ok(name) = CString::new(name) else {
                 return;
@@ -480,7 +486,10 @@ unsafe extern "C" fn on_changed(
         Change::Created(name, window) => {
             log::info(
                 log::SURFACE,
-                &format!("changed id={} {width}x{height}", String::from_utf8_lossy(&name)),
+                &format!(
+                    "changed id={} {width}x{height}",
+                    String::from_utf8_lossy(&name)
+                ),
             );
             let Ok(name) = CString::new(name) else {
                 return;
@@ -492,7 +501,10 @@ unsafe extern "C" fn on_changed(
         Change::Resized(name) => {
             log::info(
                 log::SURFACE,
-                &format!("changed id={} {width}x{height}", String::from_utf8_lossy(&name)),
+                &format!(
+                    "changed id={} {width}x{height}",
+                    String::from_utf8_lossy(&name)
+                ),
             );
             let Ok(name) = CString::new(name) else {
                 return;
@@ -533,10 +545,7 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
     let Ok(name) = CString::new(id.to_bytes()) else {
         log::error(
             log::SURFACE,
-            &format!(
-                "createSurface: id {} holds a NUL",
-                id.to_string_lossy()
-            ),
+            &format!("createSurface: id {} holds a NUL", id.to_string_lossy()),
         );
         return;
     };
@@ -617,7 +626,9 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
     {
         let mut table = registry();
         table.addresses.insert(context as usize);
-        table.entries.insert(name.to_bytes().to_vec(), Entry { context: entry });
+        table
+            .entries
+            .insert(name.to_bytes().to_vec(), Entry { context: entry });
     }
 
     arkui::surface_holder_set_user_data(holder, context.cast());
@@ -637,4 +648,3 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
     // 尺寸变化刷新。
     refresh_window_position(context);
 }
-

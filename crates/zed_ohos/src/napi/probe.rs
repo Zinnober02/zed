@@ -240,7 +240,10 @@ fn write_file(text: &str) {
             Err(error) => {
                 log::warn(
                     log::INPUT,
-                    &format!("probe file {} cannot be opened ({error}), hilog only", file.path),
+                    &format!(
+                        "probe file {} cannot be opened ({error}), hilog only",
+                        file.path
+                    ),
                 );
                 return;
             }
@@ -255,7 +258,10 @@ fn write_file(text: &str) {
         if let Err(error) = handle.write_all(line.as_bytes()) {
             log::warn(
                 log::INPUT,
-                &format!("probe file {} cannot be written ({error}), hilog only", file.path),
+                &format!(
+                    "probe file {} cannot be written ({error}), hilog only",
+                    file.path
+                ),
             );
             file.file = None;
         }
@@ -285,7 +291,11 @@ fn report_clock_once(reported: &mut bool, device_ns: i64, arrival_ns: i64) {
 fn report(window: &Window) {
     let events = window.events;
     let raw = events + window.history_sum;
-    let avg_history = if events > 0 { window.history_sum / events } else { 0 };
+    let avg_history = if events > 0 {
+        window.history_sum / events
+    } else {
+        0
+    };
     emit(&format!(
         "in rate={events}/s raw={raw}/s hist=avg{avg_history} max{} gap_call={}us gap_dev={}us \
          same_batch={} lat={}/{}/{}us nots={} impl={}",
@@ -362,7 +372,11 @@ fn record(window: &mut Window, movement: &Move) {
         window.missing_timestamp += 1;
     } else {
         CLOCK_REPORTED.with(|reported| {
-            report_clock_once(&mut reported.borrow_mut(), movement.device_ns, movement.arrival_ns);
+            report_clock_once(
+                &mut reported.borrow_mut(),
+                movement.device_ns,
+                movement.arrival_ns,
+            );
         });
         let latency = movement.arrival_ns - movement.device_ns;
         if latency >= 0 && latency <= PLAUSIBLE_NS {
@@ -394,7 +408,9 @@ pub extern "C" fn inkstone_probe_set_output_file(path: *const c_char) {
         String::new()
     } else {
         // SAFETY: 调用方给的是 NUL 结尾的 C 字符串。
-        unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(path) }
+            .to_string_lossy()
+            .into_owned()
     };
     let mut file = output();
     file.file = None;

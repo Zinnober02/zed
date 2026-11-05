@@ -122,14 +122,55 @@ fn locked(sink: &Sink) -> MutexGuard<'_, SinkState> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-// ---- 待答查询表 ----------------------------------------------------------------
+// ---- 跨事件存活的状态 ----------------------------------------------------------
 
-/// 后端问过、这一侧还欠一个答案的查询，以及欠答案的那个窗口。
-static PENDING_QUERIES: LazyLock<Mutex<HashMap<i32, Arc<Sink>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// 这一层拥有的全部跨事件状态。
+///
+/// 它们原来是一串散在各处的 static：三张表、一个时钟原点、两个只报一次/限频的出口，
+/// 以及交给后端的那张回调表。收进来之后"这一层持有什么"只在一处可见。宿主是一个进程
+/// 一个，所以下面那个 `HOST` 是唯一的实例。
+struct Host {
+    /// 后端问过、这一侧还欠一个答案的查询，以及欠答案的那个窗口。
+    pending_queries: Mutex<HashMap<i32, Arc<Sink>>>,
+    /// 按窗口 id 存的记录。
+    sinks: Mutex<Registry>,
+    /// 正在等答复的关窗询问，按窗口 id 分。
+    close_questions: Mutex<HashMap<Vec<u8>, Vec<PendingClose>>>,
+    /// 限频器的时间基准。
+    clock_start: Instant,
+    /// 重复出现的宿主失败不能把日志冲干净。
+    failure: FailureLimit,
+    /// 查询应答的出口只报一次。
+    query_answer_reported: AtomicBool,
+    /// 后端回调宿主的四件事。
+    ops: HostOps,
+}
+
+static HOST: LazyLock<Host> = LazyLock::new(|| Host {
+    pending_queries: Mutex::new(HashMap::new()),
+    sinks: Mutex::new(Registry {
+        by_id: HashMap::new(),
+        main: Vec::new(),
+    }),
+    close_questions: Mutex::new(HashMap::new()),
+    clock_start: Instant::now(),
+    failure: FailureLimit::new(),
+    query_answer_reported: AtomicBool::new(false),
+    ops: HostOps {
+        window_op: Some(window_op),
+        begin_query: Some(begin_query),
+        answer_close: Some(answer_close),
+        forget_query: Some(forget_query),
+    },
+});
+
+fn host() -> &'static Host {
+    &HOST
+}
 
 fn pending_queries() -> MutexGuard<'static, HashMap<i32, Arc<Sink>>> {
-    PENDING_QUERIES
+    host()
+        .pending_queries
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -176,15 +217,9 @@ struct Registry {
     main: Vec<u8>,
 }
 
-static SINKS: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
-    Mutex::new(Registry {
-        by_id: HashMap::new(),
-        main: Vec::new(),
-    })
-});
-
 fn sinks() -> MutexGuard<'static, Registry> {
-    SINKS
+    host()
+        .sinks
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -212,11 +247,7 @@ fn sink_for(id: &[u8]) -> Option<Arc<Sink>> {
 /// 关窗答复结算的是一个 JavaScript promise，只有创建它的那个环境可以结算；一个还没挂载
 /// 页面的 ability 实例没有自己的记录，把答复交给另一个窗口的环境会在错误的线程上结算。
 fn sink_for_env(env: *mut c_void) -> Option<Arc<Sink>> {
-    sinks()
-        .by_id
-        .values()
-        .find(|sink| sink.env == env)
-        .cloned()
+    sinks().by_id.values().find(|sink| sink.env == env).cloned()
 }
 
 // ---- 关窗询问 ------------------------------------------------------------------
@@ -230,11 +261,9 @@ struct PendingClose {
 // 槽里存的是引擎的句柄与记录本身，不指向 Rust 的借用。
 unsafe impl Send for PendingClose {}
 
-static CLOSE_QUESTIONS: LazyLock<Mutex<HashMap<Vec<u8>, Vec<PendingClose>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
 fn close_questions() -> MutexGuard<'static, HashMap<Vec<u8>, Vec<PendingClose>>> {
-    CLOSE_QUESTIONS
+    host()
+        .close_questions
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -259,13 +288,10 @@ const HOST_FAILURE_WINDOW_MS: i64 = 5000;
 /// 日志里印出的秒数出自同一个窗口常量，改窗口时那句话跟着改。
 const HOST_FAILURE_WINDOW_SECONDS: i64 = HOST_FAILURE_WINDOW_MS / 1000;
 
-/// 限频器的时间基准：第一次用到时记下起点，之后只读一次单调时钟的差值。
-static CLOCK_START: LazyLock<Instant> = LazyLock::new(Instant::now);
-
 /// 自进程内这次统计开始以来的毫秒数。
 fn now_ms() -> i64 {
     // 限频只需要"两次之间隔了多久"，绝对时刻没有意义，所以基准取第一次用到的那一刻。
-    i64::try_from(CLOCK_START.elapsed().as_millis()).unwrap_or(i64::MAX)
+    i64::try_from(host().clock_start.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
 /// 还没放行过任何一次。
@@ -275,13 +301,13 @@ fn now_ms() -> i64 {
 const NEVER_ALLOWED: i64 = -1;
 
 /// 一个时间窗口内最多放行一次。
-struct RateLimit {
+struct FailureLimit {
     last_ms: AtomicI64,
 }
 
-impl RateLimit {
+impl FailureLimit {
     const fn new() -> Self {
-        RateLimit {
+        FailureLimit {
             last_ms: AtomicI64::new(NEVER_ALLOWED),
         }
     }
@@ -297,13 +323,8 @@ impl RateLimit {
     }
 }
 
-static HOST_FAILURE: RateLimit = RateLimit::new();
-
-/// 查询应答的出口只报一次：这条通道在页面上是唯一的，每来一条答一次会把日志冲干净。
-static QUERY_ANSWER_REPORTED: AtomicBool = AtomicBool::new(false);
-
 fn log_host_failure(what: &str, op: i32, code: i32) {
-    if !HOST_FAILURE.allow() {
+    if !host().failure.allow() {
         return;
     }
     log::warn(
@@ -427,16 +448,32 @@ unsafe extern "C" fn query_on_js(
         return;
     }
     let Some(result) = call_page(env, js_callback, call.op, &call.id, &call.arg) else {
-        log_host_failure("query was not answered", call.op, protocol::status::CALL_MISSING);
-        send_query_answer(call.request, protocol::status::CALL_MISSING, protocol::NULL_ANSWER);
+        log_host_failure(
+            "query was not answered",
+            call.op,
+            protocol::status::CALL_MISSING,
+        );
+        send_query_answer(
+            call.request,
+            protocol::status::CALL_MISSING,
+            protocol::NULL_ANSWER,
+        );
         return;
     };
     // 页面用非文本回答查询等于没回答；call_js 不会报错，因为调用确实发生了。
     match wrap::get_string(env, result) {
         Some(found) => send_query_answer(call.request, protocol::status::OK, &found),
         None => {
-            log_host_failure("query was not answered", call.op, protocol::status::NO_RESULT);
-            send_query_answer(call.request, protocol::status::NO_RESULT, protocol::NULL_ANSWER);
+            log_host_failure(
+                "query was not answered",
+                call.op,
+                protocol::status::NO_RESULT,
+            );
+            send_query_answer(
+                call.request,
+                protocol::status::NO_RESULT,
+                protocol::NULL_ANSWER,
+            );
         }
     }
 }
@@ -462,10 +499,13 @@ unsafe extern "C" fn close_answer_on_js(
 
 /// 把一份答案送上路。登记那一半由调用方决定，所以表里已经没有这个号时也能作答。
 fn emit_query_answer(request: i32, code: i32, text: &[u8]) {
-    if !QUERY_ANSWER_REPORTED.swap(true, Ordering::Relaxed) {
+    if !host().query_answer_reported.swap(true, Ordering::Relaxed) {
         log::info(
             log::HOST,
-            &format!("query answers travel as host event {}", protocol::event::QUERY_ANSWER),
+            &format!(
+                "query answers travel as host event {}",
+                protocol::event::QUERY_ANSWER
+            ),
         );
     }
     let payload = protocol::answer_payload(request, code, text);
@@ -602,8 +642,7 @@ unsafe extern "C" fn answer_close(id: *const c_char, allows: bool) {
         };
         let raw = Box::into_raw(Box::new(answer)).cast::<c_void>();
         // 队列句柄在 state 这把锁里建好、释放时清空。
-        let queued = !state.answer_queue.is_null()
-            && wrap::queue_post(state.answer_queue, raw);
+        let queued = !state.answer_queue.is_null() && wrap::queue_post(state.answer_queue, raw);
         if !queued {
             // SAFETY: 投递失败，所有权回到这里。
             drop(unsafe { Box::from_raw(raw.cast::<CloseAnswer>()) });
@@ -643,17 +682,9 @@ unsafe extern "C" fn forget_query(request: i32) {
     );
 }
 
-/// 后端的回调表：在库加载时交给 Backend，等它加载后端库之后再转给那一侧。
-static HOST_OPS: HostOps = HostOps {
-    window_op: Some(window_op),
-    begin_query: Some(begin_query),
-    answer_close: Some(answer_close),
-    forget_query: Some(forget_query),
-};
-
-/// 这张表，供加载时登记。字段顺序由 backend::HostOps 与 platform_abi.h 的同一份声明约束。
+/// 后端的回调表，供加载时登记。字段顺序由 backend::HostOps 的同一份声明约束。
 pub fn host_ops() -> *const HostOps {
-    &HOST_OPS
+    &host().ops
 }
 
 // ---- 释放 ----------------------------------------------------------------------
@@ -914,7 +945,7 @@ pub fn send(kind: i32, payload: &[u8]) {
     let Some(host_event) = backend::host_event() else {
         // 宿主事件的出口是可选符号，没有它这条事件就无处可送。事件里既有每帧都可能来的
         // 悬停，也有一次查询的答案，所以这一行与其它宿主失败共用同一个限频器。
-        if HOST_FAILURE.allow() {
+        if host().failure.allow() {
             log::warn(
                 log::HOST,
                 &format!("host event {kind} went nowhere: no backend channel"),
@@ -924,7 +955,10 @@ pub fn send(kind: i32, payload: &[u8]) {
     };
     // 载荷里出现 NUL 时按 C 字符串的规矩在它那里截断：这条通道对面一直收的是 C 字符串，
     // 整条丢掉会让一次查询永远等不到答案。
-    let end = payload.iter().position(|byte| *byte == 0).unwrap_or(payload.len());
+    let end = payload
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(payload.len());
     let Ok(text) = CString::new(&payload[..end]) else {
         return;
     };

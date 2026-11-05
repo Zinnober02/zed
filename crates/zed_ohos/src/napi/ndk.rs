@@ -302,7 +302,7 @@ unsafe extern "C" {
 }
 unsafe extern "C" {
     pub fn OH_ArkUI_NodeEvent_GetInputEvent(event: *mut ArkUI_NodeEvent)
-        -> *mut ArkUI_UIInputEvent;
+    -> *mut ArkUI_UIInputEvent;
 }
 unsafe extern "C" {
     pub fn OH_ArkUI_NodeEvent_GetNodeComponentEvent(

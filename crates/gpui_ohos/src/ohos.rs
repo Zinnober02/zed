@@ -1001,7 +1001,6 @@ pub fn pointer_move_at(id: &str, x: f32, y: f32, device_ns: i64, arrival_ns: i64
     }
 }
 
-
 /// 派发一条指针移动。命中哪个窗口由宿主决定，见 `pointer_move_at`。
 pub(crate) fn dispatch_move(platform: &Rc<OhosPlatform>, event: MoveEvent) {
     input_probe::note_dispatch(event.arrival_ns);

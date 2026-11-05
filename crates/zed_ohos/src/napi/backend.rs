@@ -29,8 +29,14 @@ pub struct HostOps {
 unsafe impl Send for HostOps {}
 unsafe impl Sync for HostOps {}
 
-/// 第一次加载之前登记进来的宿主表。
-static REGISTERED_HOST_OPS: AtomicUsize = AtomicUsize::new(0);
+/// 这一层拥有的全部跨事件状态：第一次加载之前登记进来的宿主表。
+struct Backend {
+    registered_host_ops: AtomicUsize,
+}
+
+static BACKEND: Backend = Backend {
+    registered_host_ops: AtomicUsize::new(0),
+};
 
 // 后端导出的入口。签名与 crate::host_abi 里的定义逐项相同，编译器两处都比对。
 unsafe extern "C" {
@@ -48,7 +54,13 @@ unsafe extern "C" {
     fn ohos_gpui_pointer_down(id: *const c_char, x: f32, y: f32, button: u32);
     fn ohos_gpui_pointer_up(id: *const c_char, x: f32, y: f32, button: u32);
     fn ohos_gpui_pointer_move(id: *const c_char, x: f32, y: f32);
-    fn ohos_gpui_pointer_move_at(id: *const c_char, x: f32, y: f32, device_ns: i64, arrival_ns: i64);
+    fn ohos_gpui_pointer_move_at(
+        id: *const c_char,
+        x: f32,
+        y: f32,
+        device_ns: i64,
+        arrival_ns: i64,
+    );
     fn ohos_gpui_long_press(id: *const c_char, x: f32, y: f32);
     fn ohos_gpui_scroll(id: *const c_char, x: f32, y: f32, dx: f32, dy: f32, phase: i32);
     fn ohos_gpui_key_event(id: *const c_char, action: i32, code: i32, unicode: i32);
@@ -65,12 +77,14 @@ unsafe extern "C" {
 /// 早于加载登记是有意的——加载发生在第一个 surface 出现时，那时表必须已经在。
 #[unsafe(no_mangle)]
 pub extern "C" fn inkstone_backend_register_host_ops(ops: *const HostOps) {
-    REGISTERED_HOST_OPS.store(ops as usize, Ordering::Release);
+    BACKEND
+        .registered_host_ops
+        .store(ops as usize, Ordering::Release);
 }
 
 /// 把登记进来的宿主表交给后端。第一个 surface 建起来之前调一次。
 pub fn hand_over_host_ops() {
-    let registered = REGISTERED_HOST_OPS.load(Ordering::Acquire);
+    let registered = BACKEND.registered_host_ops.load(Ordering::Acquire);
     if registered == 0 {
         return;
     }
@@ -78,13 +92,8 @@ pub fn hand_over_host_ops() {
     unsafe { ohos_gpui_set_host_ops(registered as *const gpui_ohos::HostOps) };
 }
 
-pub fn app_main() -> unsafe extern "C" fn(
-    *const c_char,
-    *mut c_void,
-    u32,
-    u32,
-    gpui_ohos::LogFn,
-) -> i32 {
+pub fn app_main()
+-> unsafe extern "C" fn(*const c_char, *mut c_void, u32, u32, gpui_ohos::LogFn) -> i32 {
     ohos_gpui_app_main
 }
 

@@ -124,9 +124,8 @@ fn activate_home_grant(root: &CStr) {
     let mut errors: *mut PolicyError = std::ptr::null_mut();
     let mut error_count: u32 = 0;
     // SAFETY: policy 指向本地的一块，里面那个指针也活到调用结束；两个输出格都是本地的。
-    let code = unsafe {
-        OH_FileShare_ActivatePermission(&mut policy, 1, &mut errors, &mut error_count)
-    };
+    let code =
+        unsafe { OH_FileShare_ActivatePermission(&mut policy, 1, &mut errors, &mut error_count) };
     let text = String::from_utf8_lossy(&uri[..length]).into_owned();
     if code == 0 {
         log::info(log::ENV, &format!("home grant activated {text}"));
@@ -162,10 +161,7 @@ pub fn set_root_dir(path: &CStr) {
     let home = crate::napi::ffi::environment(b"HOME");
     log::info(
         log::ENV,
-        &format!(
-            "setRootDir HOME={}",
-            home.as_deref().unwrap_or("(unset)")
-        ),
+        &format!("setRootDir HOME={}", home.as_deref().unwrap_or("(unset)")),
     );
     activate_home_grant(path);
 }
@@ -175,10 +171,7 @@ fn set_environment(name: &[u8], value: &[u8]) {
     if !crate::napi::ffi::set_environment(name, value) {
         log::warn(
             log::ENV,
-            &format!(
-                "cannot set {}",
-                String::from_utf8_lossy(name)
-            ),
+            &format!("cannot set {}", String::from_utf8_lossy(name)),
         );
     }
 }

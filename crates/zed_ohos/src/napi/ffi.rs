@@ -55,8 +55,7 @@ pub const NAPI_TSFN_NONBLOCKING: c_int = 0;
 pub const NAPI_TSFN_RELEASE: c_int = 0;
 
 /// 线程安全队列的回调：引擎在这个环境的线程上执行它。
-pub type ThreadsafeCallback =
-    unsafe extern "C" fn(Env, ValueRaw, *mut c_void, *mut c_void);
+pub type ThreadsafeCallback = unsafe extern "C" fn(Env, ValueRaw, *mut c_void, *mut c_void);
 
 unsafe extern "C" {
     pub fn napi_module_register(module: *const NapiModule);
@@ -176,7 +175,11 @@ pub fn environment(name: &[u8]) -> Option<String> {
         return None;
     }
     // SAFETY: 非空时指向进程环境里那一格的 C 字符串。
-    Some(unsafe { std::ffi::CStr::from_ptr(value) }.to_string_lossy().into_owned())
+    Some(
+        unsafe { std::ffi::CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 /// 写一个环境变量，覆盖已有的那个。
@@ -187,4 +190,3 @@ pub fn set_environment(name: &[u8], value: &[u8]) -> bool {
     // SAFETY: 两个名字都是本进程里刚建好的 C 字符串。
     unsafe { setenv(key.as_ptr(), text.as_ptr(), 1) == 0 }
 }
-

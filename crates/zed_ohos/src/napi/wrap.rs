@@ -18,7 +18,15 @@ use crate::napi::log;
 
 /// 一帧里能把这一行写满才算异常；限频是为了让坏掉的队列不把日志冲干净。
 const CALL_FAILURE_WINDOW: Duration = Duration::from_millis(5000);
-static CALL_FAILURE: RateLimit = RateLimit::new(CALL_FAILURE_WINDOW);
+
+/// 这一层拥有的唯一状态：调页面失败时的日志限频。
+struct Calls {
+    failure: RateLimit,
+}
+
+static CALLS: Calls = Calls {
+    failure: RateLimit::new(CALL_FAILURE_WINDOW),
+};
 
 /// 一个时间窗口内最多放行一次。
 pub struct RateLimit {
@@ -137,7 +145,7 @@ pub fn call_js(env: Env, page: ValueRaw, args: &[ValueRaw], op: i32) -> Option<V
     let mut global: ValueRaw = std::ptr::null_mut();
     // SAFETY: env 由调用方给出，global 是本地的一块。
     if unsafe { ffi::napi_get_global(env, &mut global) } != ffi::NAPI_OK || global.is_null() {
-        if CALL_FAILURE.allow() {
+        if CALLS.failure.allow() {
             log::warn(
                 log::GLUE,
                 &format!("op={op}: no global object to call the page from"),
@@ -148,17 +156,10 @@ pub fn call_js(env: Env, page: ValueRaw, args: &[ValueRaw], op: i32) -> Option<V
     let mut result: ValueRaw = std::ptr::null_mut();
     // SAFETY: 指针与长度都取自 args 这一个切片，调用期间它一直活着。
     let status = unsafe {
-        ffi::napi_call_function(
-            env,
-            global,
-            page,
-            args.len(),
-            args.as_ptr(),
-            &mut result,
-        )
+        ffi::napi_call_function(env, global, page, args.len(), args.as_ptr(), &mut result)
     };
     if status != ffi::NAPI_OK {
-        if CALL_FAILURE.allow() {
+        if CALLS.failure.allow() {
             log::warn(
                 log::GLUE,
                 &format!("op={op}: callback was not delivered (status {status})"),
@@ -209,12 +210,7 @@ pub fn queue_create(
     let mut name_value: ValueRaw = std::ptr::null_mut();
     // SAFETY: 名字是本进程里刚建好的 C 字符串，调用期间一直活着。
     if unsafe {
-        ffi::napi_create_string_utf8(
-            env,
-            queue_name.as_ptr(),
-            usize::MAX,
-            &mut name_value,
-        )
+        ffi::napi_create_string_utf8(env, queue_name.as_ptr(), usize::MAX, &mut name_value)
     } != ffi::NAPI_OK
     {
         return std::ptr::null_mut();
@@ -258,9 +254,8 @@ pub fn queue_post(queue: *mut c_void, payload: *mut c_void) -> bool {
         return false;
     }
     // SAFETY: 队列由调用方给出，载荷的所有权随这次投递交给它。
-    let status = unsafe {
-        ffi::napi_call_threadsafe_function(queue, payload, ffi::NAPI_TSFN_NONBLOCKING)
-    };
+    let status =
+        unsafe { ffi::napi_call_threadsafe_function(queue, payload, ffi::NAPI_TSFN_NONBLOCKING) };
     status == ffi::NAPI_OK
 }
 

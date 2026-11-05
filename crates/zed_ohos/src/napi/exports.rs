@@ -95,7 +95,11 @@ fn set_frame_rate_range(
     None
 }
 
-fn main_surface_taken(_env: Env, _arguments: &[Argument], out: &mut Outcome) -> Option<&'static str> {
+fn main_surface_taken(
+    _env: Env,
+    _arguments: &[Argument],
+    out: &mut Outcome,
+) -> Option<&'static str> {
     out.flag = i32::from(crate::napi::surface::main_taken());
     None
 }
@@ -122,7 +126,11 @@ fn create_surface(_env: Env, arguments: &[Argument], _out: &mut Outcome) -> Opti
 
 fn set_host_ops(_env: Env, arguments: &[Argument], _out: &mut Outcome) -> Option<&'static str> {
     let id = text(&arguments[1], 1, "SetHostOps");
-    crate::napi::host_bridge::set_host_ops(environment(&arguments[0]), id.to_bytes(), value(&arguments[2]));
+    crate::napi::host_bridge::set_host_ops(
+        environment(&arguments[0]),
+        id.to_bytes(),
+        value(&arguments[2]),
+    );
     None
 }
 
@@ -146,7 +154,11 @@ fn set_probe_file(_env: Env, arguments: &[Argument], _out: &mut Outcome) -> Opti
 }
 
 /// 关窗询问：交回的是一个 promise，答复由平台线程经这个窗口自己的队列结算。
-fn should_close_window(_env: Env, arguments: &[Argument], out: &mut Outcome) -> Option<&'static str> {
+fn should_close_window(
+    _env: Env,
+    arguments: &[Argument],
+    out: &mut Outcome,
+) -> Option<&'static str> {
     let id = text(&arguments[1], 1, "ShouldCloseWindow");
     match crate::napi::host_bridge::should_close_window(environment(&arguments[0]), id.to_bytes()) {
         Ok(promise) => {
@@ -182,16 +194,36 @@ macro_rules! export {
 /// 顺序即引擎读到的顺序，与旧导出表逐行一致。
 pub static EXPORTS: &[Export] = &[
     export!(SetRootDir, &[TEXT], Answer::Nothing, set_root_dir),
-    export!(SetFrameRateRange, &[INT32, INT32, INT32], Answer::Nothing, set_frame_rate_range),
+    export!(
+        SetFrameRateRange,
+        &[INT32, INT32, INT32],
+        Answer::Nothing,
+        set_frame_rate_range
+    ),
     export!(SetHostOps, &[ENV, TEXT, RAW], Answer::Nothing, set_host_ops),
     export!(ReleaseHost, &[TEXT], Answer::Nothing, release_host),
     export!(HostEvent, &[INT32, TEXT], Answer::Nothing, host_event),
-    export!(ShouldCloseWindow, &[ENV, TEXT], Answer::Value, should_close_window),
+    export!(
+        ShouldCloseWindow,
+        &[ENV, TEXT],
+        Answer::Value,
+        should_close_window
+    ),
     export!(ReleaseSurface, &[TEXT], Answer::Nothing, release_surface),
-    export!(CreateSurface, &[ENV, RAW, TEXT], Answer::Nothing, create_surface),
+    export!(
+        CreateSurface,
+        &[ENV, RAW, TEXT],
+        Answer::Nothing,
+        create_surface
+    ),
     export!(MainSurfaceTaken, &[], Answer::Boolean, main_surface_taken),
     export!(HomeExecUsable, &[], Answer::Boolean, home_exec_usable),
-    export!(SurfaceResized, &[TEXT, UINT32, UINT32], Answer::Nothing, surface_resized),
+    export!(
+        SurfaceResized,
+        &[TEXT, UINT32, UINT32],
+        Answer::Nothing,
+        surface_resized
+    ),
     export!(SetProbeFile, &[TEXT], Answer::Nothing, set_probe_file),
 ];
 

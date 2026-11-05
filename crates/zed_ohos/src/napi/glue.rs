@@ -118,7 +118,11 @@ const fn takes_slot(role: Role) -> bool {
 
 /// 一次调用要读几个 JavaScript 实参。
 pub fn slot_count(export: &Export) -> usize {
-    export.roles.iter().filter(|role| takes_slot(**role)).count()
+    export
+        .roles
+        .iter()
+        .filter(|role| takes_slot(**role))
+        .count()
 }
 
 /// 引擎一次最多交给一个回调这么多个实参；本工程的导出里 3 个是上限，留足余量。
@@ -158,9 +162,8 @@ fn read_text(env: Env, raw: ValueRaw, index: usize, name: &str) -> Result<Argume
     }
     let mut length: usize = 0;
     // SAFETY: 先只问长度，缓冲区给空指针。
-    let sized = unsafe {
-        ffi::napi_get_value_string_utf8(env, raw, std::ptr::null_mut(), 0, &mut length)
-    };
+    let sized =
+        unsafe { ffi::napi_get_value_string_utf8(env, raw, std::ptr::null_mut(), 0, &mut length) };
     if sized != ffi::NAPI_OK {
         return Err(type_error(name, index, "a string"));
     }
@@ -360,4 +363,3 @@ pub fn register(env: Env, exports: ValueRaw, table: &'static [Export]) -> bool {
     };
     status == ffi::NAPI_OK
 }
-
