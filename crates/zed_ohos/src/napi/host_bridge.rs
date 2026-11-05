@@ -944,12 +944,6 @@ pub fn send(kind: i32, payload: &[u8]) {
     backend::ohos_gpui_host_event(kind, text.as_ptr());
 }
 
-/// 把一条宿主事件交给后端，入口形状与 C++ 侧的 host_bridge::Send 相同。
-#[unsafe(no_mangle)]
-pub extern "C" fn inkstone_host_send(kind: i32, payload: *const c_char) {
-    send(kind, &text(payload));
-}
-
 /// 这条入口收的第二个参数是 c_int，只是为了与导出层的 Boolean 形态一致。
 const _: fn(c_int) -> i32 = |value| value;
 

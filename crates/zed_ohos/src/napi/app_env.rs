@@ -233,20 +233,3 @@ pub fn home_exec_usable() -> bool {
 
 // ---- 交给 C++ 侧与导出层的入口 -------------------------------------------------
 //
-// 导出层直接调这两个函数：services/app_env.cpp 已经不存在，这两个就是那两条入口本身。
-
-/// setRootDir 的 C 入口。
-#[unsafe(no_mangle)]
-pub extern "C" fn inkstone_app_set_root_dir(path: *const c_char) {
-    if path.is_null() {
-        return;
-    }
-    // SAFETY: 调用方给的是 NUL 结尾的 C 字符串。
-    set_root_dir(unsafe { CStr::from_ptr(path) });
-}
-
-/// homeExecUsable 的 C 入口：非零表示可用。
-#[unsafe(no_mangle)]
-pub extern "C" fn inkstone_app_home_exec_usable() -> c_int {
-    c_int::from(home_exec_usable())
-}
