@@ -161,7 +161,11 @@ unsafe extern "C" {
     pub fn access(path: *const c_char, mode: c_int) -> c_int;
     pub fn getenv(name: *const c_char) -> *const c_char;
     pub fn setenv(name: *const c_char, value: *const c_char, overwrite: c_int) -> c_int;
-    pub fn abort() -> !;
+}
+
+/// 就地终止进程。只有 fatal::stop 该调它：其余失败都还能继续。
+pub fn abort_now() -> ! {
+    std::process::abort()
 }
 
 /// 一个环境变量的值；没有时给 None。

@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::napi::ffi::{self, Env, ValueRaw};
+use crate::napi::fatal;
 use crate::napi::log;
 
 /// 一帧里能把这一行写满才算异常；限频是为了让坏掉的队列不把日志冲干净。
@@ -64,8 +65,10 @@ impl RateLimit {
 
 /// 引擎拒绝造一个值。调用方没有替代值可用，也没有可修的余地，就此终止进程。
 fn terminate(what: &str) -> ! {
-    log::error(log::GLUE, &format!("the engine refused to build {what}"));
-    std::process::abort()
+    fatal::stop(
+        fatal::Where::Glue,
+        &format!("the engine refused to build {what}"),
+    )
 }
 
 /// 造一个 JavaScript 数字。

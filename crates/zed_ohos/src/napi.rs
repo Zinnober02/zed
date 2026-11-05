@@ -10,6 +10,7 @@ mod app_env;
 mod arkui;
 mod backend;
 mod exports;
+mod fatal;
 mod ffi;
 mod frame;
 mod glue;
@@ -42,34 +43,19 @@ unsafe extern "C" fn init(env: Env, exports: ValueRaw) -> ValueRaw {
     // 应答的 JSON 编码是这条通道上唯一手写的一层，错了对面只会解析失败，在设备上表现
     // 为"没反应"。编译期已经查过一遍，这里查的是真正编进库的这份代码。
     if let Some(name) = protocol::self_test() {
-        log::line(
-            log::INIT,
-            log::ERROR,
+        fatal::stop(
+            fatal::Where::Init,
             &format!("the query answer encoder failed its own check: {name}"),
         );
-        abort();
     }
     if !glue::register(env, exports, exports::EXPORTS) {
-        log::line(
-            log::INIT,
-            log::ERROR,
+        fatal::stop(
+            fatal::Where::Init,
             "the export table could not be registered",
         );
-        abort();
     }
     log::info(log::INIT, "module exported");
     exports
-}
-
-/// 就地终止。两个调用点都只在"继续跑也没有意义"时走到。
-fn abort() -> ! {
-    log::line(
-        log::INIT,
-        log::ERROR,
-        "stopping the process: a half-working host is worse than one that never started",
-    );
-    // SAFETY: abort 不会返回。
-    unsafe { ffi::abort() }
 }
 
 /// 模块描述：与旧 napi_module 的字段一一对应，版本 1、无标志、注册函数是 init。
