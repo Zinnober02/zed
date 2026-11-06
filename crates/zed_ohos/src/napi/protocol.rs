@@ -1,10 +1,9 @@
 //! 跨边界的编号、载荷形状，以及这一侧唯一的 JSON 编码。
 //!
-//! 查询应答这一个宿主事件由这一侧发出，它的编号与 protocol/host_codes.h 的 HostEvent
+//! 查询应答这一个宿主事件由这一侧发出，它的编号与 gpui_ohos 侧 host::event 的同名项
 //! 逐条相同：两份写法由 inkstone-docs/scripts/tools/check-host-abis.py 比对，漂移在
-//! 构建期就报出来。
-//! 后端真正使用的 op 与 query 编号在 zed 的 crates/gpui_ohos/src/ohos/host.rs，那一侧
-//! 由同一个脚本比对，这里不重复。
+//! 构建期就报出来。后端真正使用的 op 与 query 编号在 crates/gpui_ohos/src/ohos/host.rs，
+//! 那一侧由同一个脚本比对，这里不重复。
 //!
 //! 查询应答的形状是三段："<请求号>\t<状态码>\t<JSON 文档>"。前两段是十进制数，不含
 //! 制表符，所以对面可以在前两个制表符处切开，剩下的整段都是答案；第三段是答案本身，

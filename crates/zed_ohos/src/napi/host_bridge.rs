@@ -24,13 +24,14 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
-use std::os::raw::{c_char, c_int, c_void};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::os::raw::{c_char, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::Duration;
 
 use crate::napi::backend::{self, HostOps};
 use crate::napi::ffi::ValueRaw;
+use crate::napi::wrap::RateLimit;
 use crate::napi::{log, protocol, surface, wrap};
 
 // ---- 队列里的载荷 --------------------------------------------------------------
@@ -133,10 +134,8 @@ struct Host {
     sinks: Mutex<Registry>,
     /// 正在等答复的关窗询问，按窗口 id 分。
     close_questions: Mutex<HashMap<Vec<u8>, Vec<PendingClose>>>,
-    /// 限频器的时间基准。
-    clock_start: Instant,
     /// 重复出现的宿主失败不能把日志冲干净。
-    failure: FailureLimit,
+    failure: RateLimit,
     /// 查询应答的出口只报一次。
     query_answer_reported: AtomicBool,
     /// 后端回调宿主的四件事。
@@ -150,8 +149,7 @@ static HOST: LazyLock<Host> = LazyLock::new(|| Host {
         main: Vec::new(),
     }),
     close_questions: Mutex::new(HashMap::new()),
-    clock_start: Instant::now(),
-    failure: FailureLimit::new(),
+    failure: RateLimit::new(HOST_FAILURE_WINDOW),
     query_answer_reported: AtomicBool::new(false),
     ops: HostOps {
         window_op: Some(window_op),
@@ -262,49 +260,13 @@ fn close_questions() -> MutexGuard<'static, HashMap<Vec<u8>, Vec<PendingClose>>>
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-
 // ---- 日志限频 ------------------------------------------------------------------
 
 /// 重复出现的宿主失败不能把日志冲干净：平台会重试投不出去的调用，一个已经不在的窗口
 /// 每帧都能产生一条。5 秒一个窗口放行一条。
-const HOST_FAILURE_WINDOW_MS: i64 = 5000;
+const HOST_FAILURE_WINDOW: Duration = Duration::from_millis(5000);
 /// 日志里印出的秒数出自同一个窗口常量，改窗口时那句话跟着改。
-const HOST_FAILURE_WINDOW_SECONDS: i64 = HOST_FAILURE_WINDOW_MS / 1000;
-
-/// 自进程内这次统计开始以来的毫秒数。
-fn now_ms() -> i64 {
-    // 限频只需要"两次之间隔了多久"，绝对时刻没有意义，所以基准取第一次用到的那一刻。
-    i64::try_from(host().clock_start.elapsed().as_millis()).unwrap_or(i64::MAX)
-}
-
-/// 还没放行过任何一次。
-///
-/// 用负数而不是 0 当这个标记：进程刚起来的那一毫秒里 now_ms() 就是 0，拿 0 兼作"没放过"
-/// 会让头两行都过。
-const NEVER_ALLOWED: i64 = -1;
-
-/// 一个时间窗口内最多放行一次。
-struct FailureLimit {
-    last_ms: AtomicI64,
-}
-
-impl FailureLimit {
-    const fn new() -> Self {
-        FailureLimit {
-            last_ms: AtomicI64::new(NEVER_ALLOWED),
-        }
-    }
-
-    fn allow(&self) -> bool {
-        let now = now_ms();
-        let previous = self.last_ms.load(Ordering::Relaxed);
-        if previous != NEVER_ALLOWED && now - previous < HOST_FAILURE_WINDOW_MS {
-            return false;
-        }
-        self.last_ms.store(now, Ordering::Relaxed);
-        true
-    }
-}
+const HOST_FAILURE_WINDOW_SECONDS: u64 = HOST_FAILURE_WINDOW.as_secs();
 
 fn log_host_failure(what: &str, op: i32, code: i32) {
     if !host().failure.allow() {
@@ -612,7 +574,10 @@ unsafe extern "C" fn answer_close(id: *const c_char, allows: bool) {
         };
         let raw = Box::into_raw(Box::new(answer)).cast::<c_void>();
         // 队列句柄在 state 这把锁里建好、释放时清空。
-        let queued = state.answer_queue.as_ref().is_some_and(|queue| queue.post(raw));
+        let queued = state
+            .answer_queue
+            .as_ref()
+            .is_some_and(|queue| queue.post(raw));
         if !queued {
             // SAFETY: 投递失败，所有权回到这里。
             drop(unsafe { Box::from_raw(raw.cast::<CloseAnswer>()) });
@@ -748,8 +713,7 @@ pub fn set_host_ops(env: *mut c_void, id: &[u8], ops: *mut c_void) {
         log::error(log::HOST, &format!("no operation queue for {name}"));
     }
     // 查询要一份答案，答案只能在这个窗口自己的线程上产生，所以走自己的队列。
-    let query_queue =
-        wrap::Queue::create(env, ops, c"gpui_window_query".to_bytes(), query_on_js);
+    let query_queue = wrap::Queue::create(env, ops, c"gpui_window_query".to_bytes(), query_on_js);
     if query_queue.is_none() {
         log::error(log::HOST, &format!("no query queue for {name}"));
     }
@@ -894,16 +858,13 @@ pub fn send(kind: i32, payload: &[u8]) {
     backend::ohos_gpui_host_event(kind, text.as_ptr());
 }
 
-/// 这条入口收的第二个参数是 c_int，只是为了与导出层的 Boolean 形态一致。
-const _: fn(c_int) -> i32 = |value| value;
-
 #[cfg(test)]
 mod checks {
     use super::*;
 
     #[test]
     fn the_failure_limit_lets_one_line_through() {
-        let limit = FailureLimit::new();
+        let limit = RateLimit::new(HOST_FAILURE_WINDOW);
         assert!(limit.allow());
         assert!(!limit.allow());
     }

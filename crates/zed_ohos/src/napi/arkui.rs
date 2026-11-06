@@ -52,8 +52,7 @@ pub fn input_mouse_button(event: *const ndk::ArkUI_UIInputEvent) -> u32 {
     }
     // SAFETY: 事件非空。
     let button = unsafe { ndk::OH_ArkUI_MouseEvent_GetMouseButton(event) };
-    // 与原来那处 static_cast 同一个换算：负值在无符号量里成为一个很大的数，调用点
-    // 只按等值比较，不依赖它的符号。
+    // 负值在无符号量里成为一个很大的数，调用点只按等值比较，不依赖它的符号。
     button as u32
 }
 
@@ -158,7 +157,7 @@ pub fn node_event_component(
 
 // ---- 节点 ---------------------------------------------------------------------
 
-/// 节点的 node API。取不到时给空指针，调用方据 Valid() 报一次错。
+/// 节点的 node API。取不到时给空指针，调用方据此报一次错。
 pub fn node_api() -> *mut ndk::ArkUI_NativeNodeAPI_1 {
     // 函数内的静态量：第一次用到时查一次，之后一直用同一个。查不到也照样记下来，
     // 不再重试。
@@ -310,33 +309,21 @@ pub fn node_add_event_receiver(
     }
 }
 
-/// 节点在窗口里的位置（设备像素）。取不到时返回 false，out 不动。
-fn layout_position_raw(node: ndk::ArkUI_NodeHandle, out: *mut Position) -> bool {
-    if node.is_null() || out.is_null() {
-        return false;
+/// 节点在窗口里的位置（设备像素）。取不到时给 None，调用方据此清掉缓存。
+pub fn node_layout_position(node: ndk::ArkUI_NodeHandle) -> Option<Position> {
+    if node.is_null() {
+        return None;
     }
     let mut offset = ndk::ArkUI_IntOffset { x: 0, y: 0 };
     // SAFETY: node 非空，offset 是本地的一块，调用期间一直活着。
     let result = unsafe { ndk::OH_ArkUI_NodeUtils_GetLayoutPositionInWindow(node, &mut offset) };
     if result != 0 {
-        return false;
+        return None;
     }
-    // SAFETY: out 由调用方给出，非空。
-    unsafe {
-        (*out).x = offset.x;
-        (*out).y = offset.y;
-    }
-    true
-}
-
-/// 节点在窗口里的位置。取不到时给 None，调用方据此清掉缓存。
-pub fn node_layout_position(node: ndk::ArkUI_NodeHandle) -> Option<Position> {
-    let mut out = Position { x: 0, y: 0 };
-    if layout_position_raw(node, &mut out) {
-        Some(out)
-    } else {
-        None
-    }
+    Some(Position {
+        x: offset.x,
+        y: offset.y,
+    })
 }
 
 pub fn node_dispose(node: ndk::ArkUI_NodeHandle, api: *mut ndk::ArkUI_NativeNodeAPI_1) {
@@ -455,15 +442,11 @@ pub fn surface_callback_set_destroyed(
 
 // ---- NodeContent --------------------------------------------------------------
 
-/// 从 createSurface 的参数取出来。取不到时 out 留空，返回 false。
+/// 从 createSurface 的参数取出来。取不到时给 None。
 pub fn node_content_from_napi(
     env: *mut c_void,
     value: *mut c_void,
-    out: *mut ndk::ArkUI_NodeContentHandle,
-) -> bool {
-    if out.is_null() {
-        return false;
-    }
+) -> Option<ndk::ArkUI_NodeContentHandle> {
     let mut content: ndk::ArkUI_NodeContentHandle = std::ptr::null_mut();
     // SAFETY: env 与 value 是引擎交来的两个不透明指针，content 是本地的一块。
     let result = unsafe {
@@ -474,11 +457,9 @@ pub fn node_content_from_napi(
         )
     };
     if result != 0 {
-        return false;
+        return None;
     }
-    // SAFETY: out 非空，由调用方给出。
-    unsafe { *out = content };
-    true
+    Some(content)
 }
 
 pub fn node_content_add_node(
@@ -517,18 +498,13 @@ pub fn display_density(fallback: f32) -> f32 {
     density
 }
 
-/// 刷新率。取不到时返回 false，out 不动。
-pub fn display_refresh_rate(out: *mut u32) -> bool {
-    if out.is_null() {
-        return false;
-    }
+/// 刷新率。取不到时给 None。
+pub fn display_refresh_rate() -> Option<u32> {
     let mut rate = 0u32;
     // SAFETY: rate 是本地的一块。
     let result = unsafe { ndk::OH_NativeDisplayManager_GetDefaultDisplayRefreshRate(&mut rate) };
     if result != ndk::INKSTONE_DISPLAY_MANAGER_OK || rate == 0 {
-        return false;
+        return None;
     }
-    // SAFETY: out 非空，由调用方给出。
-    unsafe { *out = rate };
-    true
+    Some(rate)
 }

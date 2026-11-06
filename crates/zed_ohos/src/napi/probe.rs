@@ -153,9 +153,8 @@ impl Window {
 }
 
 // 统计窗口。输入回调全在 ArkUI 的 UI 线程上，所以这份状态用线程局部量表达那条前提：
-// 换一条线程来读就是另一份，不会与这里正在改的那一份交错。旧实现是一个进程级单例
-// 加一句"不需要锁"的注释，两种写法在只有一条线程时等价，而这一种在别处误用时不会
-// 变成数据竞争。
+// 换一条线程来读就是另一份，不会与这里正在改的那一份交错。换成进程级单例再加一句
+// "不需要锁"的注释在只有一条线程时也等价，但那种写法在别处误用时就是一次数据竞争。
 thread_local! {
     static WINDOW: RefCell<Window> = RefCell::new(Window::new());
 }
@@ -196,7 +195,7 @@ unsafe extern "C" {
     fn clock_gettime(clock: i32, time: *mut Timespec) -> i32;
 }
 
-/// 单调时钟的毫秒。与旧实现那条 steady_clock 取的是同一个时钟。
+/// 单调时钟的毫秒。与 vsync 回调里那个时间戳取的是同一个时钟。
 fn now_ms() -> i64 {
     let mut time = Timespec {
         tv_sec: 0,
@@ -318,7 +317,6 @@ pub fn record_move(movement: Move) {
         record(&mut window, &movement);
     });
 }
-
 
 fn record(window: &mut Window, movement: &Move) {
     window.events += 1;

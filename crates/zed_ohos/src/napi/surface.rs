@@ -10,8 +10,8 @@
 //!
 //! ## 为什么这里有一把锁
 //!
-//! 旧实现不加锁，理由写在原 surface_registry.h 里：这张表只由 ArkUI 线程访问，设备实测
-//! 节点回调与输入回调的 tid 相同。那条前提仍然成立，但它不再是唯一要担心的事——known()
+//! 这张表只由 ArkUI 线程访问，设备实测节点回调与输入回调的 tid 相同。那条前提成立，
+//! 但它不再是唯一要担心的事——known()
 //! 拿到地址之后调用方会解引用它，所以「表里还有没有它」与「这个地址还能不能用」必须是
 //! 同一个判定。两件事合成一次，只有两种写法：同一条线程上排他，或者一把锁。这里选锁：
 //! 代价是每次指针事件一次无竞争的加锁，换来的是摘表与判身份在同一段临界区里，迟到的事件
@@ -477,12 +477,11 @@ pub fn for_each(mut visit: impl FnMut(*mut SurfaceContext)) {
 
 /// 面板自己的刷新率是帧率的硬上界。
 fn report_display_refresh_rate() {
-    let mut rate = 0u32;
-    if arkui::display_refresh_rate(&mut rate) {
-        log::info(log::SURFACE, &format!("default refresh rate={rate} Hz"));
-    } else {
+    let Some(rate) = arkui::display_refresh_rate() else {
         log::warn(log::SURFACE, "refresh rate unavailable");
-    }
+        return;
+    };
+    log::info(log::SURFACE, &format!("default refresh rate={rate} Hz"));
 }
 
 /// 按 holder 找回它那条记录，让调用方在锁内改。闭包只碰这个上下文自己的字段，外加
@@ -633,11 +632,10 @@ unsafe extern "C" fn on_destroyed(holder: *mut ndk::OH_ArkUI_SurfaceHolder) {
 }
 /// 建一个 surface；失败时留下日志并返回，不创建半成品。
 pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
-    let mut content: ndk::ArkUI_NodeContentHandle = std::ptr::null_mut();
-    if !arkui::node_content_from_napi(env, node_content, &mut content) {
+    let Some(content) = arkui::node_content_from_napi(env, node_content) else {
         log::error(log::SURFACE, "get NodeContent failed");
         return;
-    }
+    };
     if id.to_bytes().is_empty() {
         // 每个 surface 都由拥有它的窗口命名。没有名字的那个会拿走队列里随便一个 id，
         // 一个窗口因此画进了另一个窗口的 surface。
@@ -732,7 +730,11 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
             .insert(name.to_bytes().to_vec(), Entry { context: entry });
     }
 
-    arkui::node_add_event_receiver(node, node_api, crate::napi::input_router::node_event_receiver());
+    arkui::node_add_event_receiver(
+        node,
+        node_api,
+        crate::napi::input_router::node_event_receiver(),
+    );
     // 事件的序号没有人读：输入路由只看事件带来的那个上下文地址。
     for event in node_events() {
         arkui::node_register_event(node, node_api, event, 0, context.cast());

@@ -2,7 +2,7 @@
 
 //! OHOS entry point for Zed.
 //!
-//! The ArkTS/C++ host creates an XComponent, then calls
+//! The ArkTS host creates an XComponent, then calls
 //! ohos_gpui_app_main with its surface. The shared platform receives the
 //! surface, Zed builds its application on it, and the host drives the frames.
 
@@ -74,6 +74,16 @@ const RUST_FINGERPRINT: &str = match option_env!("OHOS_RUST_FP") {
 /// including whatever they installed under their home directory. A shell that hangs or
 /// writes nothing usable leaves the environment as it was - the editor still runs, just
 /// with the environment the platform gave it.
+/// 收掉采环境时起的那个 shell，返回一句能记进日志的结论。
+///
+/// 杀一个已经退出的子进程是 ESRCH，那不是失败，所以这里按"它是否还活着"决定措辞。
+fn stop(child: &mut std::process::Child) -> String {
+    match child.kill() {
+        Ok(()) => "stopped the shell that was still running".to_string(),
+        Err(error) => format!("the shell could not be stopped: {error}"),
+    }
+}
+
 fn adopt_user_shell_environment(shell: &str, log: LogFn) {
     let started = std::time::Instant::now();
     // The marker separates the environment from anything the startup files print; the
@@ -101,7 +111,7 @@ fn adopt_user_shell_environment(shell: &str, log: LogFn) {
     };
     let Some(stdout) = child.stdout.take() else {
         host_log(log, "[zed_ohos] the shell has no output pipe");
-        let _ = child.kill();
+        host_log(log, &format!("[zed_ohos] {}", stop(&mut child)));
         return;
     };
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -110,7 +120,11 @@ fn adopt_user_shell_environment(shell: &str, log: LogFn) {
         let mut reader = stdout;
         let mut buffer = String::new();
         let result = reader.read_to_string(&mut buffer).map(|_| buffer);
-        let _ = sender.send(result);
+        // 这一端是唯一的发送者；接收端提前走了意味着调用方已经放弃这份环境，
+        // 那条路上已经有日志，这里不必再记。
+        if sender.send(result).is_err() {
+            return;
+        }
     });
     let deadline = started + SHELL_ENVIRONMENT_TIMEOUT;
     loop {
@@ -120,7 +134,8 @@ fn adopt_user_shell_environment(shell: &str, log: LogFn) {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Ok(None) => {
-                let _ = child.kill();
+                let stopped = stop(&mut child);
+                host_log(log, &format!("[zed_ohos] {stopped}"));
                 host_log(
                     log,
                     &format!(
@@ -192,13 +207,14 @@ pub fn ohos_gpui_app_main(
     // denied and the app stops at its launch-failure dialog.
     // SAFETY: called before any other thread exists.
     unsafe {
-        // HOME is the directory the user's own files live in: every shell and tool the
-        // editor starts reads ~/.local/bin and friends out of it, so pointing it at the
-        // sandbox left those installations invisible inside the terminal. The editor's
-        // own data, cache and state move to explicit XDG paths below instead - they
-        // must stay in the sandbox, where they can be executed and written.
+        // HOME points at the user's own directory rather than the sandbox: every shell
+        // and tool the editor starts reads ~/.local/bin and friends out of it, so a
+        // sandbox HOME left those installations invisible inside the terminal. What must
+        // stay in the sandbox is pinned to explicit XDG paths right below, because only
+        // there can this application execute and write what it installs.
         let sandbox = Path::new("/data/storage/el2/base/haps/entry/files");
-        std::env::set_var("HOME", "/storage/Users/currentUser");
+        let user_home = Path::new("/storage/Users/currentUser");
+        std::env::set_var("HOME", user_home);
         // The same paths those defaults resolved to while HOME was the sandbox, so the
         // language servers already installed there keep working.
         std::env::set_var("XDG_DATA_HOME", sandbox.join(".local/share"));
@@ -224,16 +240,14 @@ pub fn ohos_gpui_app_main(
         // terminal runs and carries the same sh_exec label as /system/bin/sh, while
         // that sh is toybox's stripped down POSIX shell that reads no rc file at all.
         std::env::set_var("SHELL", system_shell());
-        // HOME stays inside the sandbox so zed keeps its own configuration there, and
-        // the shell is told where to read the user's startup files instead: zsh looks
-        // at ZDOTDIR before HOME, so the .zshrc they configured in the system terminal
-        // applies to the terminal in this editor as well.
-        let user_home = Path::new("/storage/Users/currentUser");
+        // zsh reads ZDOTDIR before HOME, so naming the user's directory here is what
+        // makes the .zshrc they configured in the system terminal apply to the terminal
+        // in this editor as well.
         if user_home.is_dir() {
             std::env::set_var("ZDOTDIR", user_home);
         }
         // Settings belong where the user can reach them: the configuration directory
-        // moves to their home, so settings.json, keymap.json, tasks and themes are the
+        // points at their home, so settings.json, keymap.json, tasks and themes are the
         // same files the terminal shows. Data, cache and state stay in the sandbox -
         // language servers install there, and nothing under the home directory can be
         // executed by this application.

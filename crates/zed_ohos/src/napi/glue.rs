@@ -10,7 +10,7 @@ use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_void};
 
 use crate::napi::ffi::{self, CallbackInfo, Env, ValueRaw};
-use crate::napi::log;
+use crate::napi::{log, wrap};
 
 /// 一次调用里各参数的角色，顺序即导出体的参数顺序。
 ///
@@ -28,7 +28,6 @@ pub enum Role {
     /// 必须是 JavaScript number，读成 uint32。
     UInt32,
 }
-
 
 /// 一个参数转换成的导出体实参。
 ///
@@ -136,37 +135,9 @@ fn type_error(name: &str, index: usize, expected: &str) -> String {
 }
 
 fn read_text(env: Env, raw: ValueRaw, index: usize, name: &str) -> Result<Argument, String> {
-    let mut kind: c_int = 0;
-    // SAFETY: env 与 raw 都来自这次回调。
-    let typed = unsafe { ffi::napi_typeof(env, raw, &mut kind) };
-    if typed != ffi::NAPI_OK || kind != ffi::NAPI_STRING {
-        return Err(type_error(name, index, "a string"));
-    }
-    let mut length: usize = 0;
-    // SAFETY: 先只问长度，缓冲区给空指针。
-    let sized =
-        unsafe { ffi::napi_get_value_string_utf8(env, raw, std::ptr::null_mut(), 0, &mut length) };
-    if sized != ffi::NAPI_OK {
-        return Err(type_error(name, index, "a string"));
-    }
-    // 引擎按这个长度写 length 个字节再加终止符，缓冲区因此要留出终止符那一格。
-    let mut buffer = vec![0u8; length + 1];
-    let mut copied: usize = 0;
-    // SAFETY: buffer 有 length + 1 个字节，正好装下引擎要写的那些。
-    let copied_ok = unsafe {
-        ffi::napi_get_value_string_utf8(
-            env,
-            raw,
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-            &mut copied,
-        )
-    };
-    if copied_ok != ffi::NAPI_OK {
-        return Err(type_error(name, index, "a string"));
-    }
-    buffer.truncate(copied);
-    match CString::new(buffer) {
+    // 读取本身只有一份实现，在 wrap 里：这里只把"不是文本"翻译成指名到参数的错误。
+    let bytes = wrap::get_string(env, raw).ok_or_else(|| type_error(name, index, "a string"))?;
+    match CString::new(bytes) {
         Ok(text) => Ok(Argument::Text(text)),
         // 文本里有 NUL：导出体收的是 C 字符串，截断比报错更难查。
         Err(_) => Err(format!("{name}: argument {} holds a NUL byte", index + 1)),

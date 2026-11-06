@@ -4,7 +4,6 @@
 //! 现有 ArkTS 代码按那些名字调用。表里的顺序即引擎读到的顺序，与旧导出表一致。
 
 use std::ffi::CStr;
-use std::os::raw::c_void;
 
 use crate::napi::ffi::{Env, ValueRaw};
 use crate::napi::glue::{self, Argument, Export, Outcome, Role};
@@ -146,10 +145,8 @@ fn set_probe_file(_env: Env, arguments: &[Argument]) -> Result<Outcome, &'static
 /// 关窗询问：交回的是一个 promise，答复由平台线程经这个窗口自己的队列结算。
 fn should_close_window(_env: Env, arguments: &[Argument]) -> Result<Outcome, &'static str> {
     let id = text(&arguments[1], 1, "ShouldCloseWindow");
-    let promise = crate::napi::host_bridge::should_close_window(
-        environment(&arguments[0]),
-        id.to_bytes(),
-    )?;
+    let promise =
+        crate::napi::host_bridge::should_close_window(environment(&arguments[0]), id.to_bytes())?;
     Ok(Outcome::Value(promise))
 }
 
@@ -177,7 +174,11 @@ macro_rules! export {
 /// 顺序即引擎读到的顺序，与旧导出表逐行一致。
 pub static EXPORTS: &[Export] = &[
     export!(SetRootDir, &[TEXT], set_root_dir),
-    export!(SetFrameRateRange, &[INT32, INT32, INT32], set_frame_rate_range),
+    export!(
+        SetFrameRateRange,
+        &[INT32, INT32, INT32],
+        set_frame_rate_range
+    ),
     export!(SetHostOps, &[ENV, TEXT, RAW], set_host_ops),
     export!(ReleaseHost, &[TEXT], release_host),
     export!(HostEvent, &[INT32, TEXT], host_event),
@@ -189,6 +190,3 @@ pub static EXPORTS: &[Export] = &[
     export!(SurfaceResized, &[TEXT, UINT32, UINT32], surface_resized),
     export!(SetProbeFile, &[TEXT], set_probe_file),
 ];
-
-/// 表项的 data 是 Export 的裸指针；这个名字在这个单元里被提到一次。
-const _: fn(*mut c_void) = |_pointer| {};

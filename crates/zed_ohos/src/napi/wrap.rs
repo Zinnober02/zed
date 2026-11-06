@@ -30,6 +30,9 @@ static CALLS: Calls = Calls {
 };
 
 /// 一个时间窗口内最多放行一次。
+///
+/// 三个用限频的地方（调页面失败、宿主失败、拖动日志）共用这一份实现：它们要的都是
+/// "同一个窗口里只放一条"，各自写一遍只会让窗口长度在那几处漂移。
 pub struct RateLimit {
     window: Duration,
     last: Mutex<Option<Instant>>,
@@ -318,7 +321,6 @@ pub struct Deferred {
 }
 
 impl Deferred {
-
     /// 用布尔值结算。只 resolve，从不 reject：拒绝会给页面抛一个它没有处理的异常。
     pub fn resolve_boolean(self, value: bool) -> bool {
         let mut boolean: ValueRaw = std::ptr::null_mut();
