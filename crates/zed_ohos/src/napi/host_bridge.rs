@@ -52,65 +52,62 @@ struct QueryCall {
 
 /// 一个正在去窗口自己线程的答复。
 struct CloseAnswer {
-    deferred: *mut c_void,
+    deferred: wrap::Deferred,
     allows: bool,
 }
 
-/// 一条队列。三条队列的差别只在名字与那个回调，所以按它选。
+/// 一条队列。两条队列的差别只在名字与那个回调，所以按它选。
+///
+/// 关窗答复那条队列不在这里：它只在关窗询问的路径上投递，没有"按种类选"的需要。
 #[derive(Clone, Copy)]
 enum QueueKind {
     Op,
     Query,
-    Answer,
 }
 
 // ---- 每个窗口一条记录 ----------------------------------------------------------
 
-/// 这条记录持有的四个 JavaScript 句柄，以及它是否已经退场。
+/// 这条记录持有的几个 JavaScript 句柄，以及它是否已经退场。
 ///
-/// 四个句柄与 retired 在同一把锁里改动，投递也在同一把锁里判定：一条已经从表里拷出来的
+/// 句柄与 retired 在同一把锁里改动，投递也在同一把锁里判定：一条已经从表里拷出来的
 /// 命令因此不可能投进一条已经释放的队列。
 struct SinkState {
-    /// 页面交来的那个回调函数。引用计数为 1，退场时释放。
-    reference: *mut c_void,
-    op_queue: *mut c_void,
-    query_queue: *mut c_void,
-    answer_queue: *mut c_void,
+    /// 页面交来的那个回调函数。退场时随 Drop 释放。
+    reference: Option<wrap::Reference>,
+    op_queue: Option<wrap::Queue>,
+    query_queue: Option<wrap::Queue>,
+    answer_queue: Option<wrap::Queue>,
     retired: bool,
 }
-
-// 槽里存的是引擎的句柄，不是 Rust 对象；访问全在下面那把锁里。
-unsafe impl Send for SinkState {}
 
 impl SinkState {
     const fn empty() -> Self {
         SinkState {
-            reference: std::ptr::null_mut(),
-            op_queue: std::ptr::null_mut(),
-            query_queue: std::ptr::null_mut(),
-            answer_queue: std::ptr::null_mut(),
+            reference: None,
+            op_queue: None,
+            query_queue: None,
+            answer_queue: None,
             retired: false,
         }
     }
 
-    fn queue(&self, kind: QueueKind) -> *mut c_void {
+    fn queue(&self, kind: QueueKind) -> Option<&wrap::Queue> {
         match kind {
-            QueueKind::Op => self.op_queue,
-            QueueKind::Query => self.query_queue,
-            QueueKind::Answer => self.answer_queue,
+            QueueKind::Op => self.op_queue.as_ref(),
+            QueueKind::Query => self.query_queue.as_ref(),
         }
     }
 }
 
 /// 一个窗口的记录：它的环境与上面那四个句柄。
 struct Sink {
-    /// 登记这个窗口的环境。只在能确定处于该环境线程的路径上使用：结算关窗 promise 时，
-    /// 而那条路径（登记与释放）都是 ArkTS 直接调进来的导出。
+    /// 登记这个窗口的环境。
     env: *mut c_void,
     state: Mutex<SinkState>,
 }
 
 // 记录本身可以在任何线程上被读到（平台线程发命令时），内容由 state 那把锁保护。
+// 句柄各自带着自己的环境，所以槽里不再有需要单独解释的裸指针。
 unsafe impl Send for Sink {}
 unsafe impl Sync for Sink {}
 
@@ -254,12 +251,9 @@ fn sink_for_env(env: *mut c_void) -> Option<Arc<Sink>> {
 
 /// 一个等着答复的关窗询问，以及会结算它的那条记录。握着页面的那一份让队列活到答复到达。
 struct PendingClose {
-    deferred: *mut c_void,
+    deferred: wrap::Deferred,
     sink: Arc<Sink>,
 }
-
-// 槽里存的是引擎的句柄与记录本身，不指向 Rust 的借用。
-unsafe impl Send for PendingClose {}
 
 fn close_questions() -> MutexGuard<'static, HashMap<Vec<u8>, Vec<PendingClose>>> {
     host()
@@ -268,17 +262,6 @@ fn close_questions() -> MutexGuard<'static, HashMap<Vec<u8>, Vec<PendingClose>>>
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// 把一次询问从表里取走，答复已经在路上。
-fn forget_close_question(id: &[u8], deferred: *mut c_void) {
-    let mut table = close_questions();
-    let Some(waiting) = table.get_mut(id) else {
-        return;
-    };
-    waiting.retain(|pending| pending.deferred != deferred);
-    if waiting.is_empty() {
-        table.remove(id);
-    }
-}
 
 // ---- 日志限频 ------------------------------------------------------------------
 
@@ -366,11 +349,10 @@ fn post(sink: &Arc<Sink>, kind: QueueKind, payload: *mut c_void) -> bool {
     if state.retired {
         return false;
     }
-    let queue = state.queue(kind);
-    if queue.is_null() {
+    let Some(queue) = state.queue(kind) else {
         return false;
-    }
-    wrap::queue_post(queue, payload)
+    };
+    queue.post(payload)
 }
 
 /// 投递一份载荷；投递失败时把那份载荷收回并释放。
@@ -490,7 +472,7 @@ unsafe extern "C" fn close_answer_on_js(
     }
     // SAFETY: 同上。
     let answer = unsafe { Box::from_raw(data.cast::<CloseAnswer>()) };
-    if env.is_null() || !wrap::resolve_boolean(env, answer.deferred, answer.allows) {
+    if env.is_null() || !answer.deferred.resolve_boolean(answer.allows) {
         log::warn(log::HOST, "no environment left to settle a close question");
     }
 }
@@ -598,16 +580,12 @@ unsafe extern "C" fn begin_query(
 /// 平台对一次关窗询问作出答复。跑在平台自己的线程上，所以答复经窗口自己的队列回去。
 unsafe extern "C" fn answer_close(id: *const c_char, allows: bool) {
     let id_text = text(id);
+    // 结算端不能复制，所以整条询问从表里取走：这个窗口若收不下答复，它留在表里的那一份
+    // 会在退场时被清扫，而不是在这里另开一处结算。
     let waiting: Vec<PendingClose> = {
-        let table = close_questions();
-        match table.get(&id_text) {
-            Some(waiting) if !waiting.is_empty() => waiting
-                .iter()
-                .map(|pending| PendingClose {
-                    deferred: pending.deferred,
-                    sink: Arc::clone(&pending.sink),
-                })
-                .collect(),
+        let mut table = close_questions();
+        match table.remove(&id_text) {
+            Some(waiting) if !waiting.is_empty() => waiting,
             _ => {
                 drop(table);
                 log::warn(
@@ -634,12 +612,10 @@ unsafe extern "C" fn answer_close(id: *const c_char, allows: bool) {
         };
         let raw = Box::into_raw(Box::new(answer)).cast::<c_void>();
         // 队列句柄在 state 这把锁里建好、释放时清空。
-        let queued = !state.answer_queue.is_null() && wrap::queue_post(state.answer_queue, raw);
+        let queued = state.answer_queue.as_ref().is_some_and(|queue| queue.post(raw));
         if !queued {
             // SAFETY: 投递失败，所有权回到这里。
             drop(unsafe { Box::from_raw(raw.cast::<CloseAnswer>()) });
-            // 这个窗口收不下答复（它的队列没能建起来）：询问留在表里，等它退场时统一
-            // 放行，不在这里另开一处结算。
             log::warn(
                 log::HOST,
                 &format!(
@@ -647,11 +623,7 @@ unsafe extern "C" fn answer_close(id: *const c_char, allows: bool) {
                     shown(&id_text)
                 ),
             );
-            continue;
         }
-        // 投递与"从表里取走"落在同一段临界区里。分两步做的话，中间失败的那份既不在表里，
-        // 也赶不上退场时的清扫，它的 promise 只能等宿主超时，deferred 一起漏掉。
-        forget_close_question(&id_text, pending.deferred);
     }
 }
 
@@ -688,20 +660,11 @@ pub fn host_ops() -> *const HostOps {
 fn retire(sink: &Arc<Sink>) {
     let mut state = locked(sink);
     state.retired = true;
-    if !state.reference.is_null() {
-        // 引用由这条记录拥有，只在这里释放一次；sink.env 是它的环境。
-        wrap::ref_free(sink.env, state.reference);
-        state.reference = std::ptr::null_mut();
-    }
-    for kind in [QueueKind::Op, QueueKind::Query, QueueKind::Answer] {
-        let queue = state.queue(kind);
-        if !queue.is_null() {
-            wrap::queue_free(queue);
-        }
-    }
-    state.op_queue = std::ptr::null_mut();
-    state.query_queue = std::ptr::null_mut();
-    state.answer_queue = std::ptr::null_mut();
+    // 四件句柄各自由自己的 Drop 释放，这里只把槽清空。
+    state.reference = None;
+    state.op_queue = None;
+    state.query_queue = None;
+    state.answer_queue = None;
     // 这个窗口还欠着的每一个答案都当场作答：本来要作答的页面正在离开，而它的调用者会
     // 一直等一个已经不在的窗口。
     let abandoned = abandon_pending_queries(sink);
@@ -720,41 +683,40 @@ fn retire(sink: &Arc<Sink>) {
     // 页面还握着的那些 promise：在这里结算，就在允许结算的那条线程上，宿主的关窗处理
     // 因此不会一直等这个窗口。
     let unanswered = take_close_questions(sink);
-    for deferred in &unanswered {
+    let answered = unanswered.len();
+    for deferred in unanswered {
         // 窗口正在销毁，这次询问已经没有意义；放行是安全的方向，而"可以关"是 true。
         // 交回 false 等于让宿主的这次关闭被取消，窗口便再也关不掉。
         // deferred 属于这个环境，本函数跑在那条线程上。
-        if !wrap::resolve_boolean(sink.env, *deferred, true) {
+        if !deferred.resolve_boolean(true) {
             log::warn(
                 log::HOST,
                 "a close question could not be settled as its window went away",
             );
         }
     }
-    if !unanswered.is_empty() {
+    if answered > 0 {
         log::info(
             log::HOST,
             &format!(
                 "{} close questions settled as their window went away",
-                unanswered.len()
+                answered
             ),
         );
     }
 }
 
 /// 取走记在这个窗口名下的全部关窗询问。
-fn take_close_questions(sink: &Arc<Sink>) -> Vec<*mut c_void> {
+fn take_close_questions(sink: &Arc<Sink>) -> Vec<wrap::Deferred> {
     let mut table = close_questions();
     let mut unanswered = Vec::new();
     table.retain(|_, waiting| {
-        waiting.retain(|pending| {
-            if Arc::as_ptr(&pending.sink) == Arc::as_ptr(sink) {
-                unanswered.push(pending.deferred);
-                false
-            } else {
-                true
-            }
-        });
+        // 结算端要按值移出去（resolve 会取走它），所以这里 drain 之后再分拣。
+        let (mine, theirs): (Vec<PendingClose>, Vec<PendingClose>) = waiting
+            .drain(..)
+            .partition(|pending| Arc::as_ptr(&pending.sink) == Arc::as_ptr(sink));
+        unanswered.extend(mine.into_iter().map(|pending| pending.deferred));
+        waiting.extend(theirs);
         !waiting.is_empty()
     });
     unanswered
@@ -772,51 +734,42 @@ pub fn set_host_ops(env: *mut c_void, id: &[u8], ops: *mut c_void) {
         state: Mutex::new(SinkState::empty()),
     });
     let name = shown(id);
-    let reference = wrap::ref_create(env, ops);
-    if reference.is_null() {
+    let Some(reference) = wrap::Reference::create(env, ops) else {
         log::error(
             log::HOST,
             &format!("the page handle for {name} cannot be held"),
         );
         return;
-    }
-    {
-        let mut state = locked(&sink);
-        state.reference = reference;
-    }
+    };
     // 没有队列，每个窗口操作就只能从这个窗口自己的线程发起，而平台线程不是那条线程：
     // 它的命令都会失败。下面那几行日志是唯一的报告。
-    let op_queue = wrap::queue_create(env, ops, c"gpui_window_op".to_bytes(), op_on_js);
-    if op_queue.is_null() {
+    let op_queue = wrap::Queue::create(env, ops, c"gpui_window_op".to_bytes(), op_on_js);
+    if op_queue.is_none() {
         log::error(log::HOST, &format!("no operation queue for {name}"));
     }
     // 查询要一份答案，答案只能在这个窗口自己的线程上产生，所以走自己的队列。
-    let query_queue = wrap::queue_create(env, ops, c"gpui_window_query".to_bytes(), query_on_js);
-    if query_queue.is_null() {
+    let query_queue =
+        wrap::Queue::create(env, ops, c"gpui_window_query".to_bytes(), query_on_js);
+    if query_queue.is_none() {
         log::error(log::HOST, &format!("no query queue for {name}"));
     }
     // 关窗答复要在这个窗口自己的线程上结算一个 promise。队列围着的那函数永远不会被调用：
     // close_answer_on_js 顶替它。
-    let mut answer_queue = std::ptr::null_mut();
-    let answer_fn = wrap::unused_function(env);
-    if answer_fn.is_null() {
-        log::error(
-            log::HOST,
-            &format!("no function for the close answer queue of {name}"),
-        );
-    } else {
-        answer_queue = wrap::queue_create(
+    let answer_queue = wrap::unused_function(env).and_then(|answer_fn| {
+        let queue = wrap::Queue::create(
             env,
             answer_fn,
             c"gpui_close_answer".to_bytes(),
             close_answer_on_js,
         );
-        if answer_queue.is_null() {
+        if queue.is_none() {
             log::error(log::HOST, &format!("no close answer queue for {name}"));
         }
-    }
+        queue
+    });
     {
         let mut state = locked(&sink);
+        state.reference = Some(reference);
         state.op_queue = op_queue;
         state.query_queue = query_queue;
         state.answer_queue = answer_queue;
@@ -880,16 +833,14 @@ pub fn release_host(id: &[u8]) {
 /// 取消这次关闭时 resolve false。这个 deferred 只被 resolve，从不 reject——查询失败走
 /// "用错误状态码作答"，不是 reject，这个不对称是有意的。
 pub fn should_close_window(env: *mut c_void, id: &[u8]) -> Result<*mut c_void, &'static str> {
-    let mut deferred: *mut c_void = std::ptr::null_mut();
-    let mut promise: *mut c_void = std::ptr::null_mut();
-    // 环境由这次调用给出，两格都是本地的。
-    if !wrap::promise_create(env, &mut deferred, &mut promise) {
+    // 环境由这次调用给出。
+    let Some((deferred, promise)) = wrap::promise_create(env) else {
         // 没有 promise 就没有能交回去的东西，让导出层把它变成 JavaScript 错误。
         return Err("no promise for the close question");
-    }
+    };
     let name = shown(id);
-    let sink = sink_for_env(env);
-    if id.is_empty() || sink.is_none() {
+    let sink = sink_for_env(env).filter(|_| !id.is_empty());
+    let Some(sink) = sink else {
         // 没有窗口，或者没有能回答的通道：放行这次关闭。拒绝会把一个关不掉的窗口留在
         // 用户面前，而这条路径上已经没有应用状态可问。
         log::warn(
@@ -898,7 +849,7 @@ pub fn should_close_window(env: *mut c_void, id: &[u8]) -> Result<*mut c_void, &
         );
         // true 才是"可以关"：这一侧把这个值交回去给 windowWillClose 的 promise，那边
         // resolve(true) 是取消。写成 false 会让启动期间的关窗请求变成永远关不掉。
-        if !wrap::resolve_boolean(env, deferred, true) {
+        if !deferred.resolve_boolean(true) {
             // 交不回去就等于这次关闭没人回答；ArkTS 那边只能等超时，所以先留下记录。
             log::warn(
                 log::HOST,
@@ -906,8 +857,7 @@ pub fn should_close_window(env: *mut c_void, id: &[u8]) -> Result<*mut c_void, &
             );
         }
         return Ok(promise);
-    }
-    let sink = sink.unwrap();
+    };
     {
         let mut table = close_questions();
         table.entry(id.to_vec()).or_default().push(PendingClose {
@@ -952,8 +902,8 @@ mod checks {
     use super::*;
 
     #[test]
-    fn the_rate_limit_lets_one_line_through() {
-        let limit = RateLimit::new();
+    fn the_failure_limit_lets_one_line_through() {
+        let limit = FailureLimit::new();
         assert!(limit.allow());
         assert!(!limit.allow());
     }

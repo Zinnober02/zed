@@ -15,7 +15,6 @@ mod ffi;
 mod frame;
 mod glue;
 mod host_bridge;
-mod input;
 mod input_router;
 mod log;
 // 生成的绑定里名字都是 NDK 的写法，成员也有一批这一层用不到：放行这两条在模块这一层，
@@ -77,8 +76,8 @@ extern "C" fn register_entry_module() {
     shim::install();
     // SAFETY: 模块描述是静态存储期的，引擎只读它。
     unsafe { ffi::napi_module_register(&MODULE) };
-    // 这张表是静态存储期的，活到进程结束；后端加载时按同一个顺序读它。
-    backend::inkstone_backend_register_host_ops(host_bridge::host_ops());
+    // 这张表是静态存储期的，活到进程结束；第一个 surface 出现时交给后端。
+    backend::register_host_ops(host_bridge::host_ops());
 }
 
 /// 把登记函数放进 .init_array：动态链接器加载这个库时按段里的顺序调用它们，

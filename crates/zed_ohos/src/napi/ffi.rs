@@ -1,8 +1,7 @@
-//! N-API 与 C++ 侧剩下的那些入口的声明。
+//! N-API 的声明，以及这一层还需要的几个 libc 入口。
 //!
 //! 这一层不引第三方 crate：需要的 N-API 函数不到四十个，手写声明与用生成的绑定一样短，
-//! 而生成的绑定会把「只要链接 libace_napi.z」这条约束藏起来。C++ 侧剩下的入口只剩
-//! platform/napi_bridge.cpp 里的那一行日志。
+//! 而生成的绑定会把「只要链接 libace_napi.z」这条约束藏起来。
 
 use core::ffi::{c_char, c_int, c_void};
 use std::ffi::CString;

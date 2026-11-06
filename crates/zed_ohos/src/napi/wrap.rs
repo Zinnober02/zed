@@ -179,91 +179,112 @@ pub fn call_js(env: Env, page: ValueRaw, args: &[ValueRaw], op: i32) -> Option<V
 // 这一侧造、这一侧释放，那个模块只管转手。失败一律给空指针或 false，由调用点决定是
 // 记一行日志继续跑还是按没建成处理。
 
-/// 建一个引用，计数为 1。失败时给空指针。
-pub fn ref_create(env: Env, value: ValueRaw) -> *mut c_void {
-    let mut reference: *mut c_void = std::ptr::null_mut();
-    // SAFETY: env 与 value 由调用方给出，reference 是本地的一块。
-    if unsafe { ffi::napi_create_reference(env, value, 1, &mut reference) } != ffi::NAPI_OK {
-        return std::ptr::null_mut();
-    }
-    reference
+/// 页面交来的那个回调函数的一份引用。
+///
+/// 引擎的四种句柄（引用、线程安全队列、deferred、值）都是 `*mut c_void`，在类型上毫无
+/// 区别。各自包一层之后，混用其中两个是编译错误，而不是运行时的一次越界。
+///
+/// 环境随句柄一起存：释放与结算都要它在场，而句柄本来就只属于一个环境。
+pub struct Reference {
+    env: Env,
+    raw: *mut c_void,
 }
 
-/// 释放一个引用。删除引用要给出它所属的环境。
-pub fn ref_free(env: Env, reference: *mut c_void) {
-    if env.is_null() || reference.is_null() {
-        return;
+impl Reference {
+    /// 给一个值建一份引用，计数为 1。
+    pub fn create(env: Env, value: ValueRaw) -> Option<Reference> {
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        // SAFETY: env 与 value 由调用方给出，raw 是本地的一块。
+        if unsafe { ffi::napi_create_reference(env, value, 1, &mut raw) } != ffi::NAPI_OK {
+            return None;
+        }
+        Some(Reference { env, raw })
     }
-    // SAFETY: 引用由这条记录的拥有者给出，只释放一次。
-    unsafe { ffi::napi_delete_reference(env, reference) };
 }
 
-/// 建一条线程安全队列。名字是 C 字符串，callback 由引擎在这个环境的线程上执行。
+impl Drop for Reference {
+    fn drop(&mut self) {
+        // SAFETY: 句柄由 create 交出，只在这一处释放。
+        unsafe { ffi::napi_delete_reference(self.env, self.raw) };
+    }
+}
+
+// 引擎的句柄随记录在窗口之间交接，而记录本身住在 Mutex 里；句柄只在那把锁的保护下
+// 使用，所以跨线程传递是安全的。
+unsafe impl Send for Reference {}
+
+/// 一条线程安全队列：别的线程把载荷投进来，引擎在页面自己的线程上执行回调。
 ///
 /// 队列自带一份对 page 的引用：最后一个队列释放之前，页面回调不会被回收。
-pub fn queue_create(
-    env: Env,
-    page: ValueRaw,
-    name: &[u8],
-    callback: ffi::ThreadsafeCallback,
-) -> *mut c_void {
-    let Ok(queue_name) = CString::new(name) else {
-        return std::ptr::null_mut();
-    };
-    let mut name_value: ValueRaw = std::ptr::null_mut();
-    // SAFETY: 名字是本进程里刚建好的 C 字符串，调用期间一直活着。
-    if unsafe {
-        ffi::napi_create_string_utf8(env, queue_name.as_ptr(), usize::MAX, &mut name_value)
-    } != ffi::NAPI_OK
-    {
-        return std::ptr::null_mut();
-    }
-    let mut queue: *mut c_void = std::ptr::null_mut();
-    // SAFETY: 队列名是随便起的，它只为引擎的调试输出服务；initial_thread_count 是 1，
-    // 释放一次就关掉这条队列。
-    let status = unsafe {
-        ffi::napi_create_threadsafe_function(
-            env,
-            page,
-            std::ptr::null_mut(),
-            name_value,
-            0,
-            1,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            callback as *mut c_void,
-            &mut queue,
-        )
-    };
-    if status != ffi::NAPI_OK {
-        return std::ptr::null_mut();
-    }
-    queue
+pub struct Queue {
+    raw: *mut c_void,
 }
 
-/// 释放一条队列。
-pub fn queue_free(queue: *mut c_void) {
-    if queue.is_null() {
-        return;
+impl Queue {
+    /// 建一条队列。名字只为引擎的调试输出服务。
+    pub fn create(
+        env: Env,
+        page: ValueRaw,
+        name: &[u8],
+        callback: ffi::ThreadsafeCallback,
+    ) -> Option<Queue> {
+        let queue_name = CString::new(name).ok()?;
+        let mut name_value: ValueRaw = std::ptr::null_mut();
+        // SAFETY: 名字是本进程里刚建好的 C 字符串，调用期间一直活着。
+        if unsafe {
+            ffi::napi_create_string_utf8(env, queue_name.as_ptr(), usize::MAX, &mut name_value)
+        } != ffi::NAPI_OK
+        {
+            return None;
+        }
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        // SAFETY: initial_thread_count 是 1，释放一次就关掉这条队列。
+        let status = unsafe {
+            ffi::napi_create_threadsafe_function(
+                env,
+                page,
+                std::ptr::null_mut(),
+                name_value,
+                0,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                callback as *mut c_void,
+                &mut raw,
+            )
+        };
+        if status != ffi::NAPI_OK {
+            return None;
+        }
+        Some(Queue { raw })
     }
-    // SAFETY: 队列由这条记录的拥有者给出，只释放一次。
-    unsafe { ffi::napi_release_threadsafe_function(queue, ffi::NAPI_TSFN_RELEASE) };
+
+    /// 投递一份载荷。成功之后队列拥有它，失败时仍归调用方。
+    pub fn post(&self, payload: *mut c_void) -> bool {
+        if payload.is_null() {
+            return false;
+        }
+        // SAFETY: 载荷的所有权随这次投递交给队列。
+        let status = unsafe {
+            ffi::napi_call_threadsafe_function(self.raw, payload, ffi::NAPI_TSFN_NONBLOCKING)
+        };
+        status == ffi::NAPI_OK
+    }
 }
 
-/// 投递一份载荷。成功之后队列拥有它，失败时仍归调用方。
-pub fn queue_post(queue: *mut c_void, payload: *mut c_void) -> bool {
-    if queue.is_null() || payload.is_null() {
-        return false;
+impl Drop for Queue {
+    fn drop(&mut self) {
+        // SAFETY: 句柄由 create 交出，只在这一处释放。
+        unsafe { ffi::napi_release_threadsafe_function(self.raw, ffi::NAPI_TSFN_RELEASE) };
     }
-    // SAFETY: 队列由调用方给出，载荷的所有权随这次投递交给它。
-    let status =
-        unsafe { ffi::napi_call_threadsafe_function(queue, payload, ffi::NAPI_TSFN_NONBLOCKING) };
-    status == ffi::NAPI_OK
 }
+
+// SAFETY: 见 Reference。这条队列自己就是跨线程投递的入口。
+unsafe impl Send for Queue {}
 
 /// 一个永远不会被调用的 JavaScript 函数，给关窗答复那条队列围着：队列的回调顶替它。
-pub fn unused_function(env: Env) -> ValueRaw {
+pub fn unused_function(env: Env) -> Option<ValueRaw> {
     let mut function: ValueRaw = std::ptr::null_mut();
     // SAFETY: env 由调用方给出，function 是本地的一块。
     if unsafe {
@@ -277,9 +298,9 @@ pub fn unused_function(env: Env) -> ValueRaw {
         )
     } != ffi::NAPI_OK
     {
-        return std::ptr::null_mut();
+        return None;
     }
-    function
+    Some(function)
 }
 
 /// 那个函数本身：引擎永远不会执行它。
@@ -287,37 +308,40 @@ unsafe extern "C" fn unused_close_answer(_env: Env, _info: ffi::CallbackInfo) ->
     std::ptr::null_mut()
 }
 
-/// 建一对 promise 与 deferred。失败时两格都不写。
-pub fn promise_create(env: Env, deferred: *mut *mut c_void, promise: *mut *mut c_void) -> bool {
-    if deferred.is_null() || promise.is_null() {
-        return false;
-    }
-    let mut out_deferred: *mut c_void = std::ptr::null_mut();
-    let mut out_promise: ValueRaw = std::ptr::null_mut();
-    // SAFETY: env 由调用方给出，两格是它自己那两个指针。
-    if unsafe { ffi::napi_create_promise(env, &mut out_deferred, &mut out_promise) } != ffi::NAPI_OK
-    {
-        return false;
-    }
-    // SAFETY: 调用方保证两个指针都指向可写的一格。
-    unsafe {
-        *deferred = out_deferred;
-        *promise = out_promise;
-    }
-    true
+/// 一个 promise 的结算端。
+///
+/// 它不实现 `Drop`：结算与丢弃是两件事，而"没有结算就丢掉"在引擎那边是一次泄漏。
+/// 谁建它谁负责用一个值结算，这一点由类型名与本模块只有一条构造路径共同保证。
+pub struct Deferred {
+    env: Env,
+    raw: *mut c_void,
 }
 
-/// 用布尔值结算一个 deferred。只 resolve，从不 reject。
-pub fn resolve_boolean(env: Env, deferred: *mut c_void, value: bool) -> bool {
-    if env.is_null() || deferred.is_null() {
-        return false;
+impl Deferred {
+
+    /// 用布尔值结算。只 resolve，从不 reject：拒绝会给页面抛一个它没有处理的异常。
+    pub fn resolve_boolean(self, value: bool) -> bool {
+        let mut boolean: ValueRaw = std::ptr::null_mut();
+        // SAFETY: env 由调用方给出，boolean 是本地的一块。
+        if unsafe { ffi::napi_get_boolean(self.env, value, &mut boolean) } != ffi::NAPI_OK {
+            return false;
+        }
+        // SAFETY: 句柄来自下面那条构造路径，只结算一次（self 已经被取走）。
+        let status = unsafe { ffi::napi_resolve_deferred(self.env, self.raw, boolean) };
+        status == ffi::NAPI_OK
     }
-    let mut boolean: ValueRaw = std::ptr::null_mut();
-    // SAFETY: env 由调用方给出，boolean 是本地的一块。
-    if unsafe { ffi::napi_get_boolean(env, value, &mut boolean) } != ffi::NAPI_OK {
-        return false;
+}
+
+// SAFETY: 见 Reference。结算端跟着记录在窗口之间交接，只在那条线程上结算。
+unsafe impl Send for Deferred {}
+
+/// 建一对 promise 与它的结算端。
+pub fn promise_create(env: Env) -> Option<(Deferred, ValueRaw)> {
+    let mut deferred: *mut c_void = std::ptr::null_mut();
+    let mut promise: ValueRaw = std::ptr::null_mut();
+    // SAFETY: env 由调用方给出，两格是本地的一块。
+    if unsafe { ffi::napi_create_promise(env, &mut deferred, &mut promise) } != ffi::NAPI_OK {
+        return None;
     }
-    // SAFETY: deferred 由调用方给出，只结算一次。
-    let status = unsafe { ffi::napi_resolve_deferred(env, deferred, boolean) };
-    status == ffi::NAPI_OK
+    Some((Deferred { env, raw: deferred }, promise))
 }

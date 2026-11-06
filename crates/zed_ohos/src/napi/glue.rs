@@ -1,11 +1,10 @@
 //! 把导出绑定成 JavaScript 函数。
 //!
-//! 每个导出是一条表项：C++ 名、由它派生出的 JavaScript 名、参数角色表，以及怎么把它们
-//! 交给 C++。参数个数与转换规则都写在表里，所以「声明几个槽、告诉引擎几个」不会漂移；
+//! 每个导出是一条表项：导出名、由它派生出的 JavaScript 名、参数角色表，以及怎么处理
+//! 它们。参数个数与转换规则都写在表里，所以「声明几个槽、告诉引擎几个」不会漂移；
 //! 转换失败抛的是 JavaScript 类型错误，消息里指名导出与参数。
 //!
-//! 绑定层还兜住 C++ 的旧约束：C++ 抛出的异常必须停在包装层、不能越过引擎的帧，这里它
-//! 变成一条 JavaScript 错误。
+//! 导出体返回的错误停在包装层、不能越过引擎的帧，这里它变成一条 JavaScript 错误。
 
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_void};
@@ -13,7 +12,7 @@ use std::os::raw::{c_char, c_int, c_void};
 use crate::napi::ffi::{self, CallbackInfo, Env, ValueRaw};
 use crate::napi::log;
 
-/// 一次调用里各参数的角色，顺序即 C++ 函数的参数顺序。
+/// 一次调用里各参数的角色，顺序即导出体的参数顺序。
 ///
 /// 环境、NodeContent 与宿主回调对象不占 JavaScript 实参：它们由调用本身给出。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,7 +21,7 @@ pub enum Role {
     Environment,
     /// 原样透传的 JavaScript 值（NodeContent、宿主回调对象）。
     RawValue,
-    /// 必须是 JavaScript string，读成 C 字符串交给 C++。
+    /// 必须是 JavaScript string，读成 C 字符串交给导出体。
     Text,
     /// 必须是 JavaScript number，读成 int32。
     Int32,
@@ -30,18 +29,8 @@ pub enum Role {
     UInt32,
 }
 
-/// 这次调用交回 JavaScript 的东西。
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Answer {
-    /// 没有返回值：交回 undefined。
-    Nothing,
-    /// 布尔值：C++ 侧给 1 是 true。
-    Boolean,
-    /// 一个已经造好的 JavaScript 值（关窗询问的 promise）。
-    Value,
-}
 
-/// 一个参数转换成的 C++ 侧实参。
+/// 一个参数转换成的导出体实参。
 ///
 /// Text 那条带着自己的 C 字符串，所以整张表在调用期间一直活着。
 pub enum Argument {
@@ -52,36 +41,29 @@ pub enum Argument {
     UInt32(u32),
 }
 
-/// C++ 侧的返回值。
-#[derive(Clone, Copy)]
-pub struct Outcome {
-    /// 布尔结果的取值来源：非零是 true。
-    pub flag: i32,
+/// 导出体的返回值。
+///
+/// 三种形态互斥，所以写成一个枚举而不是"标志位加值"两个字段：交回布尔的导出只需要那个
+/// 布尔，交回值的导出只需要那个值，没有一个导出会同时填两格。
+pub enum Outcome {
+    /// 没有要交回去的东西：引擎收到 undefined。
+    Nothing,
+    /// 布尔结果。
+    Boolean(bool),
     /// 已经造好的 JavaScript 值。
-    pub value: ValueRaw,
-}
-
-impl Outcome {
-    const fn empty() -> Self {
-        Outcome {
-            flag: 0,
-            value: std::ptr::null_mut(),
-        }
-    }
+    Value(ValueRaw),
 }
 
 /// 一条导出。
 pub struct Export {
-    /// C++ 名：报错消息用它。
-    pub cpp_name: &'static str,
-    /// JavaScript 名：C++ 名首字母小写，其余原样，NUL 结尾。
+    /// 导出名：报错消息用它。
+    pub name: &'static str,
+    /// JavaScript 名：导出名首字母小写，其余原样，NUL 结尾。
     pub js_name: JsName,
-    /// 角色表，顺序即 C++ 函数的参数顺序。
+    /// 角色表，顺序即导出体的参数顺序。
     pub roles: &'static [Role],
-    /// 交给 C++ 之后怎么把结果交回 JavaScript。
-    pub answer: Answer,
-    /// 把转换好的实参交给 C++；返回一段文本表示失败（会成为 JavaScript 错误）。
-    pub call: fn(Env, &[Argument], &mut Outcome) -> Option<&'static str>,
+    /// 把转换好的实参交给导出体；返回一段文本表示失败（会成为 JavaScript 错误）。
+    pub call: fn(Env, &[Argument]) -> Result<Outcome, &'static str>,
 }
 
 /// 名字的最长字节数，留足余量；导出名都在二十字节以内。
@@ -90,7 +72,7 @@ pub const NAME_CAPACITY: usize = 32;
 /// NUL 结尾的 JavaScript 名，编译期算好，可以直接填进 napi_property_descriptor。
 pub type JsName = [u8; NAME_CAPACITY];
 
-/// JavaScript 名：C++ 名首字母小写，其余原样。这条规则只写在这里。
+/// JavaScript 名：导出名首字母小写，其余原样。这条规则只写在这里。
 pub const fn js_name(raw: &'static str) -> JsName {
     let bytes = raw.as_bytes();
     assert!(
@@ -99,7 +81,7 @@ pub const fn js_name(raw: &'static str) -> JsName {
     );
     assert!(
         bytes[0].is_ascii_uppercase(),
-        "导出的 C++ 名要以大写 ASCII 字母开头：JavaScript 名只把它的首字母改成小写，"
+        "导出名要以大写 ASCII 字母开头：JavaScript 名只把它的首字母改成小写，"
     );
     let mut out = [0u8; NAME_CAPACITY];
     let mut index = 1;
@@ -186,7 +168,7 @@ fn read_text(env: Env, raw: ValueRaw, index: usize, name: &str) -> Result<Argume
     buffer.truncate(copied);
     match CString::new(buffer) {
         Ok(text) => Ok(Argument::Text(text)),
-        // 文本里有 NUL：C++ 侧收的是 C 字符串，截断比报错更难查。
+        // 文本里有 NUL：导出体收的是 C 字符串，截断比报错更难查。
         Err(_) => Err(format!("{name}: argument {} holds a NUL byte", index + 1)),
     }
 }
@@ -277,14 +259,14 @@ pub unsafe extern "C" fn dispatch(env: Env, info: CallbackInfo) -> ValueRaw {
         )
     };
     if read != ffi::NAPI_OK {
-        let message = format!("{}: the arguments could not be read", export.cpp_name);
+        let message = format!("{}: the arguments could not be read", export.name);
         log::warn(log::GLUE, &message);
         return throw_error(env, &message);
     }
     let wanted = slot_count(export);
     if argc < wanted {
-        let message = format!("{} needs {wanted} argument(s), got {argc}", export.cpp_name);
-        log::warn(log::GLUE, &format!("{}: {message}", export.cpp_name));
+        let message = format!("{} needs {wanted} argument(s), got {argc}", export.name);
+        log::warn(log::GLUE, &format!("{}: {message}", export.name));
         return throw_type_error(env, &message);
     }
     let mut arguments: [Argument; MAX_SLOTS] = [const { Argument::Int32(0) }; MAX_SLOTS];
@@ -298,24 +280,19 @@ pub unsafe extern "C" fn dispatch(env: Env, info: CallbackInfo) -> ValueRaw {
         } else {
             std::ptr::null_mut()
         };
-        match convert(env, raw, *role, filled, export.cpp_name) {
+        match convert(env, raw, *role, filled, export.name) {
             Ok(argument) => {
                 arguments[filled] = argument;
                 filled += 1;
             }
             Err(message) => {
-                log::warn(log::GLUE, &format!("{}: {message}", export.cpp_name));
+                log::warn(log::GLUE, &format!("{}: {message}", export.name));
                 return throw_type_error(env, &message);
             }
         }
     }
-    let mut outcome = Outcome::empty();
-    if let Some(message) = (export.call)(env, &arguments[..filled], &mut outcome) {
-        log::warn(log::GLUE, &format!("{} threw: {message}", export.cpp_name));
-        return throw_error(env, message);
-    }
-    match export.answer {
-        Answer::Nothing => {
+    match (export.call)(env, &arguments[..filled]) {
+        Ok(Outcome::Nothing) => {
             let mut empty: ValueRaw = std::ptr::null_mut();
             // SAFETY: env 来自这次回调。
             if unsafe { ffi::napi_get_undefined(env, &mut empty) } != ffi::NAPI_OK {
@@ -323,19 +300,18 @@ pub unsafe extern "C" fn dispatch(env: Env, info: CallbackInfo) -> ValueRaw {
             }
             empty
         }
-        Answer::Boolean => {
+        Ok(Outcome::Boolean(flag)) => {
             let mut out: ValueRaw = std::ptr::null_mut();
             // SAFETY: env 来自这次回调。
-            if unsafe { ffi::napi_get_boolean(env, outcome.flag != 0, &mut out) } != ffi::NAPI_OK {
+            if unsafe { ffi::napi_get_boolean(env, flag, &mut out) } != ffi::NAPI_OK {
                 return throw_error(env, "the engine refused to build a boolean");
             }
             out
         }
-        Answer::Value => {
-            if outcome.value.is_null() {
-                return throw_error(env, "the glue was given no value to answer with");
-            }
-            outcome.value
+        Ok(Outcome::Value(value)) => value,
+        Err(message) => {
+            log::warn(log::GLUE, &format!("{} threw: {message}", export.name));
+            throw_error(env, message)
         }
     }
 }

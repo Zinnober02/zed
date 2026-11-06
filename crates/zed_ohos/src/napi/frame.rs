@@ -10,7 +10,7 @@ use std::os::raw::{c_longlong, c_void};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::napi::backend;
-use crate::napi::input;
+use crate::napi::input_router;
 use crate::napi::{log, ndk};
 
 /// 回调周期的单位是纳秒，换算成刷新率时用它做分母。
@@ -110,7 +110,7 @@ unsafe extern "C" fn on_vsync(_timestamp: c_longlong, _data: *mut c_void) {
     // 长按的判定不能只在收到事件时做：手指按住不动，事件就不来。这里每拍看一眼，超时的
     // 那些由它定成长按。放在 Tick 之前，判出来的那次长按与这一帧一起呈现。
     // SAFETY: 这个入口不收指针，也没有跨过 FFI 的借用。
-    unsafe { input::check_long_press() };
+    unsafe { input_router::check_long_press() };
     // 帧归平台线程所有；这里只说明显示已经准备好一幅。
     backend::ohos_gpui_tick();
     // 回调自己也要记：下一拍照旧从这个源发出。

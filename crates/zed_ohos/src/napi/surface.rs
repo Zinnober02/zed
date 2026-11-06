@@ -586,7 +586,7 @@ unsafe extern "C" fn on_changed(holder: *mut ndk::OH_ArkUI_SurfaceHolder, width:
                 window,
                 width as u32,
                 height as u32,
-                backend::inkstone_rust_log,
+                backend::rust_log,
             );
             log::info(log::BACKEND, &format!("ohos_gpui_app_main returned {rc}"));
         }
@@ -732,7 +732,7 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
             .insert(name.to_bytes().to_vec(), Entry { context: entry });
     }
 
-    arkui::node_add_event_receiver(node, node_api, crate::napi::input::node_event_receiver());
+    arkui::node_add_event_receiver(node, node_api, crate::napi::input_router::node_event_receiver());
     // 事件的序号没有人读：输入路由只看事件带来的那个上下文地址。
     for event in node_events() {
         arkui::node_register_event(node, node_api, event, 0, context.cast());

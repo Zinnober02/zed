@@ -13,6 +13,11 @@
 //!
 //! 登记表那把锁不能跨过后端的函数指针：后端是任意代码，回到表上就死锁。所以每个分支都
 //! 先在 surface::with 里把要改的字段改完、算出要发的那几个数，出了锁再调后端。
+//!
+//! ## 交给 ArkUI 的入口
+//!
+//! ArkUI 登记的那个接收器只能是一个裸函数指针，所以它的形态（`extern "C"`、不捕获环境）
+//! 由 ArkUI 决定。这两个入口收在文件末尾，转给上面的分派。
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
@@ -654,10 +659,25 @@ fn handle_axis_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) ->
     true
 }
 
-/// 节点事件的分派入口。ArkUI 的接收器把它转到这里。
+// ---- 交给 ArkUI 的两个入口 ------------------------------------------------------
+
+/// 节点事件的接收器，登记给 ArkUI。事件带着它自己的上下文地址进来。
+///
+/// SAFETY: ArkUI 保证事件只在本次回调期间有效，转交之后不再留下指针。
+pub unsafe extern "C" fn handle_node_event(event: *mut ndk::ArkUI_NodeEvent) {
+    // SAFETY: 事件由 ArkUI 交来，调用期间有效；分派那一侧只读它。
+    unsafe { dispatch_node_event(event) };
+}
+
+/// 这个入口的地址交给 ArkUI 登记。收成一个函数是为了让 surface.rs 不必写出裸指针类型。
+pub fn node_event_receiver() -> Option<unsafe extern "C" fn(*mut ndk::ArkUI_NodeEvent)> {
+    Some(handle_node_event)
+}
+
+/// 节点事件的分派。ArkUI 的接收器把它转到这里。
 ///
 /// SAFETY: 事件由 ArkUI 交来，只在本次调用期间有效；转交之后不再留下指针。
-pub unsafe fn dispatch_node_event(raw: *mut ndk::ArkUI_NodeEvent) {
+unsafe fn dispatch_node_event(raw: *mut ndk::ArkUI_NodeEvent) {
     if raw.is_null() {
         return;
     }

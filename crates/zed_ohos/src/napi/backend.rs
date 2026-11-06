@@ -37,8 +37,7 @@ pub use crate::ohos_gpui_app_main;
 /// 在第一次加载之前登记这张表：加载完成后把它交给后端。
 ///
 /// 早于加载登记是有意的——加载发生在第一个 surface 出现时，那时表必须已经在。
-#[unsafe(no_mangle)]
-pub extern "C" fn inkstone_backend_register_host_ops(ops: *const HostOps) {
+pub fn register_host_ops(ops: *const HostOps) {
     BACKEND
         .registered_host_ops
         .store(ops as usize, Ordering::Release);
@@ -56,10 +55,12 @@ pub fn hand_over_host_ops() {
 
 /// Rust 侧那一行日志的出口。
 ///
+/// 签名是 `extern "C"`，因为后端的回调类型（`gpui_ohos::LogFn`）就是这么定义的；这个库
+/// 里没有第二个动态库去查这个名字，所以不需要 `no_mangle`。
+///
 /// 它不只是日志：以 input 或 frame 开头的两行还要追加进宿主指定的那个探针文件。
 /// 三段延迟与帧间隔要按同一秒对齐，两半必须写进同一个文件。
-#[unsafe(no_mangle)]
-pub extern "C" fn inkstone_rust_log(message: *const c_char) {
+pub extern "C" fn rust_log(message: *const c_char) {
     if message.is_null() {
         return;
     }
@@ -67,6 +68,6 @@ pub extern "C" fn inkstone_rust_log(message: *const c_char) {
     let text = unsafe { std::ffi::CStr::from_ptr(message) }.to_string_lossy();
     log::info(log::BACKEND, &text);
     if text.starts_with("[input]") || text.starts_with("[frame]") {
-        probe::inkstone_probe_append_line(message);
+        probe::append_line(&text);
     }
 }

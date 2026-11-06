@@ -10,10 +10,8 @@
 //! 否掉了同源。
 
 use std::cell::RefCell;
-use std::ffi::CStr;
 use std::fs::File;
 use std::io::Write;
-use std::os::raw::c_char;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::napi::log;
@@ -34,9 +32,6 @@ const PLAUSIBLE_NS: i64 = 60 * 1000 * 1000 * 1000;
 const WINDOW_MS: i64 = 1000;
 
 /// 一条鼠标移动的现场。两个时刻都是 CLOCK_MONOTONIC 的纳秒。
-///
-/// 布局与 services/input_probe.h 的 Move 逐字段相同：C++ 侧的 input_router 用聚合
-/// 初始化造它，这里按同一份布局读。
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Move {
@@ -324,19 +319,6 @@ pub fn record_move(movement: Move) {
     });
 }
 
-/// 给 C++ 侧的同一个入口。
-#[unsafe(no_mangle)]
-pub extern "C" fn inkstone_probe_record_move(movement: *const Move) {
-    if movement.is_null() {
-        return;
-    }
-    // SAFETY: 指针由调用方给出，指向本进程里的一份 Move，本次调用期间一直有效。
-    let movement = unsafe { *movement };
-    WINDOW.with(|cell| {
-        let mut window = cell.borrow_mut();
-        record(&mut window, &movement);
-    });
-}
 
 fn record(window: &mut Window, movement: &Move) {
     window.events += 1;
@@ -402,20 +384,11 @@ fn record(window: &mut Window, movement: &Move) {
 }
 
 /// 让每行统计同时追加到 path，宿主据此不必借 hdc 导出 hilog。空路径表示只走 hilog。
-#[unsafe(no_mangle)]
-pub extern "C" fn inkstone_probe_set_output_file(path: *const c_char) {
-    let text = if path.is_null() {
-        String::new()
-    } else {
-        // SAFETY: 调用方给的是 NUL 结尾的 C 字符串。
-        unsafe { CStr::from_ptr(path) }
-            .to_string_lossy()
-            .into_owned()
-    };
+pub fn set_output_file(path: &str) {
     let mut file = output();
     file.file = None;
     file.tried = false;
-    file.path = text;
+    file.path = path.to_owned();
     // 这一行照旧只走 hilog：文件刚换过，还没打开。
     log::info(
         log::INPUT,
@@ -428,13 +401,7 @@ pub extern "C" fn inkstone_probe_set_output_file(path: *const c_char) {
 /// 一次移动的耗时被切成三段，前一段（设备采样 → 应用收到）由这里统计，后两段（进队列
 /// → 平台线程接手 → present）由 Rust 侧的队列统计，而那几行只经过宿主转发的日志回调。
 /// 两半必须写进同一个文件才能按时刻对上。
-#[unsafe(no_mangle)]
-pub extern "C" fn inkstone_probe_append_line(text: *const c_char) {
-    if text.is_null() {
-        return;
-    }
-    // SAFETY: 调用方给的是 NUL 结尾的 C 字符串。
-    let raw = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+pub fn append_line(raw: &str) {
     // Rust 那边每行末尾自带换行；写文件的那一路自己补一个，先去掉，免得文件里每隔一行
     // 出现一个空行，判读脚本还得专门跳过。
     let line = raw.trim_end_matches(['\n', '\r']);
