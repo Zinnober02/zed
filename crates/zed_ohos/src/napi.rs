@@ -53,7 +53,7 @@ unsafe extern "C" fn init(env: Env, exports: ValueRaw) -> ValueRaw {
             "the export table could not be registered",
         );
     }
-    log::info(log::INIT, "module exported");
+    log::info(log::Component::Init, "module exported");
     exports
 }
 

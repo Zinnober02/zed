@@ -273,7 +273,7 @@ fn log_host_failure(what: &str, op: i32, code: i32) {
         return;
     }
     log::warn(
-        log::HOST,
+        log::Component::Host,
         &format!(
             "{what} op={op} code={code} (repeats suppressed for {HOST_FAILURE_WINDOW_SECONDS}s)"
         ),
@@ -435,7 +435,7 @@ unsafe extern "C" fn close_answer_on_js(
     // SAFETY: 同上。
     let answer = unsafe { Box::from_raw(data.cast::<CloseAnswer>()) };
     if env.is_null() || !answer.deferred.resolve_boolean(answer.allows) {
-        log::warn(log::HOST, "no environment left to settle a close question");
+        log::warn(log::Component::Host, "no environment left to settle a close question");
     }
 }
 
@@ -445,7 +445,7 @@ unsafe extern "C" fn close_answer_on_js(
 fn emit_query_answer(request: i32, code: i32, text: &[u8]) {
     if !host().query_answer_reported.swap(true, Ordering::Relaxed) {
         log::info(
-            log::HOST,
+            log::Component::Host,
             &format!(
                 "query answers travel as host event {}",
                 protocol::event::QUERY_ANSWER
@@ -460,7 +460,7 @@ fn emit_query_answer(request: i32, code: i32, text: &[u8]) {
 fn send_query_answer(request: i32, code: i32, text: &[u8]) {
     if !forget_pending_query(request) {
         log::warn(
-            log::HOST,
+            log::Component::Host,
             &format!("answer for query {request} which was not pending (status {code})"),
         );
     }
@@ -551,7 +551,7 @@ unsafe extern "C" fn answer_close(id: *const c_char, allows: bool) {
             _ => {
                 drop(table);
                 log::warn(
-                    log::HOST,
+                    log::Component::Host,
                     &format!(
                         "a close answer arrived for {}, which no question named",
                         shown(&id_text)
@@ -564,8 +564,10 @@ unsafe extern "C" fn answer_close(id: *const c_char, allows: bool) {
     for pending in waiting {
         let state = locked(&pending.sink);
         if state.retired {
-            // 窗口已经退场：清扫在同一把锁里、retired 置位之后跑完，这份已经按"可以关"
-            // 放行。
+            // 窗口已经退场。表里已经没有这一条了（上面 remove 取走），退场清扫兜不住它，
+            // 所以在这里当场放行：不放的话页面那个 promise 只能等宿主超时。
+            drop(state);
+            settle_unreachable(pending.deferred, &id_text, "the window is already gone");
             continue;
         }
         let answer = CloseAnswer {
@@ -580,15 +582,29 @@ unsafe extern "C" fn answer_close(id: *const c_char, allows: bool) {
             .is_some_and(|queue| queue.post(raw));
         if !queued {
             // SAFETY: 投递失败，所有权回到这里。
-            drop(unsafe { Box::from_raw(raw.cast::<CloseAnswer>()) });
-            log::warn(
-                log::HOST,
-                &format!(
-                    "no queue to answer the close question for {}",
-                    shown(&id_text)
-                ),
-            );
+            let answer = unsafe { *Box::from_raw(raw.cast::<CloseAnswer>()) };
+            drop(state);
+            // 同上：这条已经不在表里，退场清扫不会再见到它。
+            settle_unreachable(answer.deferred, &id_text, "no queue to answer it");
         }
+    }
+}
+
+/// 一条答复送不到页面时，在本线程把它结算掉。
+///
+/// 结算端要落在创建它的那条环境线程上；这条路跑在平台线程，所以只对"窗口已经退场"与
+/// "队列没能建起来"这两种情况用——那时页面上那个 promise 已经没有别的机会被结算，
+/// 而放行是安全的方向：交回 true 等于允许关闭。
+fn settle_unreachable(deferred: wrap::Deferred, id: &[u8], why: &str) {
+    log::warn(
+        log::Component::Host,
+        &format!(
+            "close question for {} settled here: {why}",
+            shown(id)
+        ),
+    );
+    if !deferred.resolve_boolean(true) {
+        log::warn(log::Component::Host, "a close question could not be settled at all");
     }
 }
 
@@ -599,7 +615,7 @@ unsafe extern "C" fn answer_close(id: *const c_char, allows: bool) {
 unsafe extern "C" fn forget_query(request: i32) {
     let pending = forget_pending_query(request);
     log::info(
-        log::HOST,
+        log::Component::Host,
         &format!(
             "query {request} forgotten by its caller ({})",
             if pending {
@@ -638,7 +654,7 @@ fn retire(sink: &Arc<Sink>) {
     }
     if !abandoned.is_empty() {
         log::info(
-            log::HOST,
+            log::Component::Host,
             &format!(
                 "{} unanswered queries dropped with their window",
                 abandoned.len()
@@ -655,14 +671,14 @@ fn retire(sink: &Arc<Sink>) {
         // deferred 属于这个环境，本函数跑在那条线程上。
         if !deferred.resolve_boolean(true) {
             log::warn(
-                log::HOST,
+                log::Component::Host,
                 "a close question could not be settled as its window went away",
             );
         }
     }
     if answered > 0 {
         log::info(
-            log::HOST,
+            log::Component::Host,
             &format!(
                 "{} close questions settled as their window went away",
                 answered
@@ -701,7 +717,7 @@ pub fn set_host_ops(env: *mut c_void, id: &[u8], ops: *mut c_void) {
     let name = shown(id);
     let Some(reference) = wrap::Reference::create(env, ops) else {
         log::error(
-            log::HOST,
+            log::Component::Host,
             &format!("the page handle for {name} cannot be held"),
         );
         return;
@@ -710,12 +726,12 @@ pub fn set_host_ops(env: *mut c_void, id: &[u8], ops: *mut c_void) {
     // 它的命令都会失败。下面那几行日志是唯一的报告。
     let op_queue = wrap::Queue::create(env, ops, c"gpui_window_op".to_bytes(), op_on_js);
     if op_queue.is_none() {
-        log::error(log::HOST, &format!("no operation queue for {name}"));
+        log::error(log::Component::Host, &format!("no operation queue for {name}"));
     }
     // 查询要一份答案，答案只能在这个窗口自己的线程上产生，所以走自己的队列。
     let query_queue = wrap::Queue::create(env, ops, c"gpui_window_query".to_bytes(), query_on_js);
     if query_queue.is_none() {
-        log::error(log::HOST, &format!("no query queue for {name}"));
+        log::error(log::Component::Host, &format!("no query queue for {name}"));
     }
     // 关窗答复要在这个窗口自己的线程上结算一个 promise。队列围着的那函数永远不会被调用：
     // close_answer_on_js 顶替它。
@@ -727,7 +743,7 @@ pub fn set_host_ops(env: *mut c_void, id: &[u8], ops: *mut c_void) {
             close_answer_on_js,
         );
         if queue.is_none() {
-            log::error(log::HOST, &format!("no close answer queue for {name}"));
+            log::error(log::Component::Host, &format!("no close answer queue for {name}"));
         }
         queue
     });
@@ -755,7 +771,7 @@ pub fn set_host_ops(env: *mut c_void, id: &[u8], ops: *mut c_void) {
     }
     let main = sinks().main.clone();
     log::info(
-        log::HOST,
+        log::Component::Host,
         &format!(
             "host ops registered for {name} (main {})",
             if main.is_empty() {
@@ -777,7 +793,7 @@ pub fn release_host(id: &[u8]) {
     backend::ohos_gpui_tick();
     let main = sinks().main.clone();
     log::info(
-        log::HOST,
+        log::Component::Host,
         &format!(
             "host ops released for {} (main {})",
             shown(id),
@@ -808,7 +824,7 @@ pub fn should_close_window(env: *mut c_void, id: &[u8]) -> Result<*mut c_void, &
         // 没有窗口，或者没有能回答的通道：放行这次关闭。拒绝会把一个关不掉的窗口留在
         // 用户面前，而这条路径上已经没有应用状态可问。
         log::warn(
-            log::HOST,
+            log::Component::Host,
             &format!("close question for {name} cannot be asked; the window may close"),
         );
         // true 才是"可以关"：这一侧把这个值交回去给 windowWillClose 的 promise，那边
@@ -816,7 +832,7 @@ pub fn should_close_window(env: *mut c_void, id: &[u8]) -> Result<*mut c_void, &
         if !deferred.resolve_boolean(true) {
             // 交不回去就等于这次关闭没人回答；ArkTS 那边只能等超时，所以先留下记录。
             log::warn(
-                log::HOST,
+                log::Component::Host,
                 &format!("the close question for {name} could not be answered"),
             );
         }
@@ -835,7 +851,7 @@ pub fn should_close_window(env: *mut c_void, id: &[u8]) -> Result<*mut c_void, &
     // 平台线程回答，并且在这期间继续跑队列、输入与帧。
     let queued = backend::ohos_gpui_should_close_window(asked.as_ptr());
     log::info(
-        log::HOST,
+        log::Component::Host,
         &format!(
             "close question for {name} ({})",
             if queued { "queued" } else { "answered" }

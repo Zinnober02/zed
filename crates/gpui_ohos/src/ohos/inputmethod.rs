@@ -74,7 +74,12 @@ struct MirroredText {
     start: usize,
 }
 static PROXY: AtomicUsize = AtomicUsize::new(0);
-static SET_INPUT_TYPE: OnceLock<unsafe extern "C" fn(*mut c_void, i32) -> i32> = OnceLock::new();
+type ConfigSetter = unsafe extern "C" fn(*mut c_void, i32) -> i32;
+type ConfigSetterBool = unsafe extern "C" fn(*mut c_void, bool) -> i32;
+
+static SET_INPUT_TYPE: OnceLock<ConfigSetter> = OnceLock::new();
+static SET_PREVIEW_SUPPORT: OnceLock<ConfigSetterBool> = OnceLock::new();
+static SET_CONSUME_KEYS: OnceLock<ConfigSetterBool> = OnceLock::new();
 static NOTIFY_SELECTION: OnceLock<
     unsafe extern "C" fn(*mut c_void, *mut u16, usize, i32, i32) -> i32,
 > = OnceLock::new();
@@ -127,6 +132,7 @@ unsafe extern "C" fn on_preview(
     start: i32,
     end: i32,
 ) -> i32 {
+    super::vk::log("[gpui_ohos] ime preview called");
     let composing = utf16_to_string(text, length);
     *PREVIEW.lock().unwrap() = composing.clone();
     QUEUE.lock().unwrap().push(ImeCommand::Preview {
@@ -142,12 +148,31 @@ unsafe extern "C" fn on_finish_preview(_proxy: *mut c_void) {
     QUEUE.lock().unwrap().push(ImeCommand::ClearPreview);
 }
 
+/// Fill the config the input method asks about.
+///
+/// `OH_InputMethodController_Attach` calls this once, synchronously, before it
+/// finishes binding; a later call happens whenever the input method needs the
+/// configuration again. Everything it sets belongs to the object it is handed -
+/// building a fresh config here would write into something the framework never
+/// looks at.
 unsafe extern "C" fn on_get_text_config(_proxy: *mut c_void, config: *mut c_void) {
-    if let Some(set) = SET_INPUT_TYPE.get() {
-        // SAFETY: the host passes a valid config object and the setter is the
-        // one registered by the input method framework.
+    super::vk::log("[gpui_ohos] ime GetTextConfig called");
+    // SAFETY: the framework passes a live config object, and each setter only
+    // writes into it.
+    unsafe {
         // 1 = IME_TEXT_INPUT_TYPE_MULTILINE
-        unsafe { set(config, 1) };
+        let input_type = SET_INPUT_TYPE.get().map(|set| set(config, 1));
+        // Preview text is what a composing input method draws inside the editor
+        // rather than only in its own candidate bar. Supporting it lets the
+        // editor show the pinyin as it is typed; an input method that commits
+        // directly simply never uses it.
+        let preview = SET_PREVIEW_SUPPORT.get().map(|set| set(config, true));
+        // Without this the input method keeps the editing keys for itself even
+        // when nothing is being composed.
+        let keys = SET_CONSUME_KEYS.get().map(|set| set(config, true));
+        super::vk::log(&format!(
+            "[gpui_ohos] ime config inputType={input_type:?} preview={preview:?} consumeKeys={keys:?}"
+        ));
     }
 }
 
@@ -299,6 +324,20 @@ pub(crate) fn attach() {
         let set_private: ProxySet =
             sym!("OH_TextEditorProxy_SetReceivePrivateCommandFunc", ProxySet);
         let set_input_type: SetInputType = sym!("OH_TextConfig_SetInputType", SetInputType);
+        // Both are optional: an older image may not export them, and a config
+        // that omits them still binds, just with the older behaviour.
+        let set_preview_support = dlsym(
+            lib,
+            CString::new("OH_TextConfig_SetPreviewTextSupport")
+                .unwrap()
+                .as_ptr(),
+        );
+        let set_consume_keys = dlsym(
+            lib,
+            CString::new("OH_TextConfig_SetConsumeKeyEvents")
+                .unwrap()
+                .as_ptr(),
+        );
         let options_create: OptionsCreate = sym!("OH_AttachOptions_Create", OptionsCreate);
         let attach: Attach = sym!("OH_InputMethodController_Attach", Attach);
         let show_text_input: ShowTextInput =
@@ -323,6 +362,12 @@ pub(crate) fn attach() {
             sym!("OH_InputMethodProxy_NotifyCursorUpdate", NotifyCursor);
         let cursor_create: CursorCreate = sym!("OH_CursorInfo_Create", CursorCreate);
         let _ = SET_INPUT_TYPE.set(set_input_type);
+        if !set_preview_support.is_null() {
+            let _ = SET_PREVIEW_SUPPORT.set(std::mem::transmute(set_preview_support));
+        }
+        if !set_consume_keys.is_null() {
+            let _ = SET_CONSUME_KEYS.set(std::mem::transmute(set_consume_keys));
+        }
         let _ = NOTIFY_SELECTION.set(notify_selection);
         let _ = NOTIFY_CURSOR.set(notify_cursor);
         let _ = CURSOR_CREATE.set(cursor_create);

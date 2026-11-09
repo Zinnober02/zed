@@ -11,11 +11,11 @@
 
 use crate::napi::log;
 
-/// 组件编号：终止总发生在最靠近出错那一层，而 init 与 glue 都可能走到。
-fn component(where_: Where) -> i32 {
+/// 终止总发生在最靠近出错那一层，而 init 与 glue 都可能走到。
+fn component(where_: Where) -> log::Component {
     match where_ {
-        Where::Init => log::INIT,
-        Where::Glue => log::GLUE,
+        Where::Init => log::Component::Init,
+        Where::Glue => log::Component::Glue,
     }
 }
 
@@ -31,10 +31,10 @@ pub enum Where {
 /// 两行日志是有意的：第一行说清出了什么事，第二行说清为什么不再往下跑。查的时候只
 /// 看到其中一行都不足以判断。
 pub fn stop(where_: Where, reason: &str) -> ! {
-    log::line(component(where_), log::ERROR, reason);
+    log::line(component(where_), log::Level::Error, reason);
     log::line(
         component(where_),
-        log::ERROR,
+        log::Level::Error,
         "stopping the process: a half-working host is worse than one that never started",
     );
     crate::napi::ffi::abort_now()

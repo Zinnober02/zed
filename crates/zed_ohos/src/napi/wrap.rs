@@ -153,7 +153,7 @@ pub fn call_js(env: Env, page: ValueRaw, args: &[ValueRaw], op: i32) -> Option<V
     if unsafe { ffi::napi_get_global(env, &mut global) } != ffi::NAPI_OK || global.is_null() {
         if CALLS.failure.allow() {
             log::warn(
-                log::GLUE,
+                log::Component::Glue,
                 &format!("op={op}: no global object to call the page from"),
             );
         }
@@ -167,7 +167,7 @@ pub fn call_js(env: Env, page: ValueRaw, args: &[ValueRaw], op: i32) -> Option<V
     if status != ffi::NAPI_OK {
         if CALLS.failure.allow() {
             log::warn(
-                log::GLUE,
+                log::Component::Glue,
                 &format!("op={op}: callback was not delivered (status {status})"),
             );
         }
@@ -178,9 +178,8 @@ pub fn call_js(env: Env, page: ValueRaw, args: &[ValueRaw], op: i32) -> Option<V
 
 // ---- JavaScript 句柄 -----------------------------------------------------------
 //
-// 引用、线程安全队列、promise 与 deferred 这四格在 host_bridge 的记录里都是不透明指针：
-// 这一侧造、这一侧释放，那个模块只管转手。失败一律给空指针或 false，由调用点决定是
-// 记一行日志继续跑还是按没建成处理。
+// 引用、线程安全队列与 deferred 各有一个类型，构造失败给 None。句柄的释放写在各自的
+// Drop 里，只有 deferred 例外：结算与丢弃是两件事，它的结算取走 self。
 
 /// 页面交来的那个回调函数的一份引用。
 ///
@@ -334,7 +333,8 @@ impl Deferred {
     }
 }
 
-// SAFETY: 见 Reference。结算端跟着记录在窗口之间交接，只在那条线程上结算。
+// SAFETY: 结算端随 CloseAnswer 穿过线程安全队列，在页面自己的线程上结算。它成立的依据
+// 是引擎允许在创建它的那条线程上结算，与包着它的那把锁无关——与 Reference 不是同一条理由。
 unsafe impl Send for Deferred {}
 
 /// 建一对 promise 与它的结算端。

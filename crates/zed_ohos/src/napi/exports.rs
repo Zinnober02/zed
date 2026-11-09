@@ -10,7 +10,7 @@ use crate::napi::glue::{self, Argument, Export, Outcome, Role};
 use crate::napi::log;
 
 /// 空串，给"这个位置的实参不是文本"那条走不到的分支用。
-static EMPTY: &CStr = unsafe { CStr::from_bytes_with_nul_unchecked(b"\0") };
+static EMPTY: &CStr = c"";
 
 /// 一个实参的 C 字符串。
 ///
@@ -21,7 +21,7 @@ fn text<'a>(argument: &'a Argument, index: usize, caller: &str) -> &'a CStr {
         Argument::Text(value) => value,
         _ => {
             log::error(
-                log::GLUE,
+                log::Component::Glue,
                 &format!("{caller}: argument {index} is not text; the export table is wrong"),
             );
             EMPTY
@@ -34,7 +34,7 @@ fn integer(argument: &Argument, index: usize, caller: &str) -> i32 {
         Argument::Int32(value) => *value,
         _ => {
             log::error(
-                log::GLUE,
+                log::Component::Glue,
                 &format!("{caller}: argument {index} is not an int32; the export table is wrong"),
             );
             0
@@ -47,7 +47,7 @@ fn unsigned(argument: &Argument, index: usize, caller: &str) -> u32 {
         Argument::UInt32(value) => *value,
         _ => {
             log::error(
-                log::GLUE,
+                log::Component::Glue,
                 &format!("{caller}: argument {index} is not a uint32; the export table is wrong"),
             );
             0

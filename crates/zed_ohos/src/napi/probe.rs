@@ -183,27 +183,26 @@ fn output() -> MutexGuard<'static, OutputFile> {
     file.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-#[repr(C)]
-struct Timespec {
-    tv_sec: i64,
-    tv_nsec: i64,
-}
-
-const CLOCK_MONOTONIC: i32 = 1;
-
-unsafe extern "C" {
-    fn clock_gettime(clock: i32, time: *mut Timespec) -> i32;
-}
-
-/// 单调时钟的毫秒。与 vsync 回调里那个时间戳取的是同一个时钟。
-fn now_ms() -> i64 {
-    let mut time = Timespec {
+/// 单调时钟的纳秒。
+///
+/// 这是这一层唯一的时间基准：ArkUI 报来的设备时刻是这个时钟的绝对纳秒，探针自己的
+/// 统计窗口也用它。取 0 表示这个时钟读不出来，调用方照常继续——一行统计打不出来
+/// 总比一次输入处理失败要好。
+pub fn monotonic_ns() -> i64 {
+    let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: time 是本地的一块，CLOCK_MONOTONIC 是 time.h 里的常量。
-    unsafe { clock_gettime(CLOCK_MONOTONIC, &mut time) };
-    time.tv_sec * 1000 + time.tv_nsec / 1_000_000
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) } != 0 {
+        return 0;
+    }
+    time.tv_sec * 1_000_000_000 + time.tv_nsec
+}
+
+/// 单调时钟的毫秒。
+fn now_ms() -> i64 {
+    monotonic_ns() / 1_000_000
 }
 
 fn to_micros(nanos: i64) -> i32 {
@@ -233,7 +232,7 @@ fn write_file(text: &str) {
             Ok(opened) => file.file = Some(opened),
             Err(error) => {
                 log::warn(
-                    log::INPUT,
+                    log::Component::Input,
                     &format!(
                         "probe file {} cannot be opened ({error}), hilog only",
                         file.path
@@ -251,7 +250,7 @@ fn write_file(text: &str) {
     if let Some(handle) = file.file.as_mut() {
         if let Err(error) = handle.write_all(line.as_bytes()) {
             log::warn(
-                log::INPUT,
+                log::Component::Input,
                 &format!(
                     "probe file {} cannot be written ({error}), hilog only",
                     file.path
@@ -264,7 +263,7 @@ fn write_file(text: &str) {
 
 /// 探针行：hilog 与文件各一次。
 fn emit(text: &str) {
-    log::info(log::INPUT, text);
+    log::info(log::Component::Input, text);
     write_file(text);
 }
 
@@ -389,7 +388,7 @@ pub fn set_output_file(path: &str) {
     file.path = path.to_owned();
     // 这一行照旧只走 hilog：文件刚换过，还没打开。
     log::info(
-        log::INPUT,
+        log::Component::Input,
         &format!("probe lines are also appended to {}", file.path),
     );
 }

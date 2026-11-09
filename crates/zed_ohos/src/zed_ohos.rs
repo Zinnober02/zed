@@ -67,13 +67,6 @@ const RUST_FINGERPRINT: &str = match option_env!("OHOS_RUST_FP") {
     None => "unknown",
 };
 
-/// Take the environment the user's own shell produces.
-///
-/// An interactive shell sources the files they configured; running one and reading back
-/// what it reports is how the editor learns the PATH and the variables those files build,
-/// including whatever they installed under their home directory. A shell that hangs or
-/// writes nothing usable leaves the environment as it was - the editor still runs, just
-/// with the environment the platform gave it.
 /// 收掉采环境时起的那个 shell，返回一句能记进日志的结论。
 ///
 /// 杀一个已经退出的子进程是 ESRCH，那不是失败，所以这里按"它是否还活着"决定措辞。
@@ -84,6 +77,17 @@ fn stop(child: &mut std::process::Child) -> String {
     }
 }
 
+/// Take the environment the user's own shell produces.
+///
+/// An interactive shell sources the files they configured; running one and reading back
+/// what it reports is how the editor learns the PATH and the variables those files build,
+/// including whatever they installed under their home directory. A shell that hangs or
+/// writes nothing usable leaves the environment as it was - the editor still runs, just
+/// with the environment the platform gave it.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "runs before any GPUI executor exists; the capture completes synchronously"
+)]
 fn adopt_user_shell_environment(shell: &str, log: LogFn) {
     let started = std::time::Instant::now();
     // The marker separates the environment from anything the startup files print; the
@@ -185,7 +189,11 @@ fn adopt_user_shell_environment(shell: &str, log: LogFn) {
     );
 }
 /// 一个 surface 的首帧：装上环境、跑起后端主入口。由 surface.rs 调用。
-pub fn ohos_gpui_app_main(
+///
+/// # Safety
+///
+/// id 要么为空，要么指向一个以 NUL 结尾的字符串；window 是这个 surface 的 native window。
+pub unsafe fn ohos_gpui_app_main(
     id: *const c_char,
     window: *mut c_void,
     width: u32,

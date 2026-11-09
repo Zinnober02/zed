@@ -66,7 +66,7 @@ pub extern "C" fn rust_log(message: *const c_char) {
     }
     // SAFETY: 消息是调用方给出的、NUL 结尾的 C 字符串。
     let text = unsafe { std::ffi::CStr::from_ptr(message) }.to_string_lossy();
-    log::info(log::BACKEND, &text);
+    log::info(log::Component::Backend, &text);
     if text.starts_with("[input]") || text.starts_with("[frame]") {
         probe::append_line(&text);
     }

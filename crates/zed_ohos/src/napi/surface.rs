@@ -324,7 +324,7 @@ pub fn density() -> f32 {
     let density = arkui::display_density(scale);
     SURFACES.density.store(density.to_bits(), Ordering::Relaxed);
     log::info(
-        log::SURFACE,
+        log::Component::Surface,
         &format!("density={density:.6} scale={scale:.6}"),
     );
     density
@@ -439,7 +439,7 @@ pub fn release(id: &CStr) {
     // 只剩把盒子丢掉。
     drop(entry);
     log::info(
-        log::SURFACE,
+        log::Component::Surface,
         &format!("released id={}", id.to_string_lossy()),
     );
 }
@@ -478,10 +478,10 @@ pub fn for_each(mut visit: impl FnMut(*mut SurfaceContext)) {
 /// 面板自己的刷新率是帧率的硬上界。
 fn report_display_refresh_rate() {
     let Some(rate) = arkui::display_refresh_rate() else {
-        log::warn(log::SURFACE, "refresh rate unavailable");
+        log::warn(log::Component::Surface, "refresh rate unavailable");
         return;
     };
-    log::info(log::SURFACE, &format!("default refresh rate={rate} Hz"));
+    log::info(log::Component::Surface, &format!("default refresh rate={rate} Hz"));
 }
 
 /// 按 holder 找回它那条记录，让调用方在锁内改。闭包只碰这个上下文自己的字段，外加
@@ -525,7 +525,7 @@ unsafe extern "C" fn on_created(holder: *mut ndk::OH_ArkUI_SurfaceHolder) {
     });
     if let Some((name, window)) = found {
         log::info(
-            log::SURFACE,
+            log::Component::Surface,
             &format!("created id={name} window={window:p}"),
         );
     }
@@ -570,7 +570,7 @@ unsafe extern "C" fn on_changed(holder: *mut ndk::OH_ArkUI_SurfaceHolder, width:
         // 第一幅：跑后端主入口。
         Change::First(name, window) => {
             log::info(
-                log::SURFACE,
+                log::Component::Surface,
                 &format!(
                     "changed id={} {width}x{height}",
                     String::from_utf8_lossy(&name)
@@ -580,18 +580,22 @@ unsafe extern "C" fn on_changed(holder: *mut ndk::OH_ArkUI_SurfaceHolder, width:
                 return;
             };
             backend::hand_over_host_ops();
-            let rc = backend::ohos_gpui_app_main(
-                name.as_ptr(),
-                window,
-                width as u32,
-                height as u32,
-                backend::rust_log,
-            );
-            log::info(log::BACKEND, &format!("ohos_gpui_app_main returned {rc}"));
+            // SAFETY: name 是本地建好的 C 字符串，活到这次调用结束；window 是这个
+            // surface 交来的 native window；日志回调是进程里的一个函数。
+            let rc = unsafe {
+                backend::ohos_gpui_app_main(
+                    name.as_ptr(),
+                    window,
+                    width as u32,
+                    height as u32,
+                    backend::rust_log,
+                )
+            };
+            log::info(log::Component::Backend, &format!("ohos_gpui_app_main returned {rc}"));
         }
         Change::Created(name, window) => {
             log::info(
-                log::SURFACE,
+                log::Component::Surface,
                 &format!(
                     "changed id={} {width}x{height}",
                     String::from_utf8_lossy(&name)
@@ -604,7 +608,7 @@ unsafe extern "C" fn on_changed(holder: *mut ndk::OH_ArkUI_SurfaceHolder, width:
         }
         Change::Resized(name) => {
             log::info(
-                log::SURFACE,
+                log::Component::Surface,
                 &format!(
                     "changed id={} {width}x{height}",
                     String::from_utf8_lossy(&name)
@@ -627,25 +631,25 @@ unsafe extern "C" fn on_destroyed(holder: *mut ndk::OH_ArkUI_SurfaceHolder) {
         context.id.to_string_lossy().into_owned()
     });
     if let Some(name) = name {
-        log::info(log::SURFACE, &format!("destroyed id={name}"));
+        log::info(log::Component::Surface, &format!("destroyed id={name}"));
     }
 }
 /// 建一个 surface；失败时留下日志并返回，不创建半成品。
 pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
     let Some(content) = arkui::node_content_from_napi(env, node_content) else {
-        log::error(log::SURFACE, "get NodeContent failed");
+        log::error(log::Component::Surface, "get NodeContent failed");
         return;
     };
     if id.to_bytes().is_empty() {
         // 每个 surface 都由拥有它的窗口命名。没有名字的那个会拿走队列里随便一个 id，
         // 一个窗口因此画进了另一个窗口的 surface。
-        log::error(log::SURFACE, "createSurface called without an id");
+        log::error(log::Component::Surface, "createSurface called without an id");
         return;
     }
     // 名字要交给 ArkUI 与后端，两处都收 C 字符串；这份副本由上下文自己持有。
     let Ok(name) = CString::new(id.to_bytes()) else {
         log::error(
-            log::SURFACE,
+            log::Component::Surface,
             &format!("createSurface: id {} holds a NUL", id.to_string_lossy()),
         );
         return;
@@ -653,7 +657,7 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
     // 在创建任何东西之前检查：提前返回时还没有节点与 holder，因此不会漏掉它们。
     if registry().entries.contains_key(name.to_bytes()) {
         log::error(
-            log::SURFACE,
+            log::Component::Surface,
             &format!(
                 "createSurface: id {} already has a context",
                 id.to_string_lossy()
@@ -663,12 +667,12 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
     }
     let node_api = entry_api();
     if node_api.is_null() {
-        log::error(log::SURFACE, "no node API");
+        log::error(log::Component::Surface, "no node API");
         return;
     }
     let node = arkui::node_create(node_api, ndk::INKSTONE_NODE_XCOMPONENT);
     if node.is_null() {
-        log::error(log::SURFACE, "createNode returned no node");
+        log::error(log::Component::Surface, "createNode returned no node");
         return;
     }
     arkui::node_set_x_component_surface(node, node_api);
@@ -686,7 +690,7 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
     // SAFETY: node 是刚建出来的节点，range 是本地的一块。
     let result = unsafe { ndk::OH_ArkUI_XComponent_SetExpectedFrameRateRange(node, range) };
     log::info(
-        log::SURFACE,
+        log::Component::Surface,
         &format!(
             "expected frame rate {rate_min}..{rate_max} expected={rate_expected} result={result}"
         ),
@@ -699,14 +703,14 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
 
     let Some(mut holder) = Holder::create(node) else {
         log::error(
-            log::SURFACE,
+            log::Component::Surface,
             &format!("no surface holder for {}", id.to_string_lossy()),
         );
         return;
     };
     let Some(callback) = Callback::create() else {
         log::error(
-            log::SURFACE,
+            log::Component::Surface,
             &format!("no surface callback for {}", id.to_string_lossy()),
         );
         return;
@@ -742,7 +746,7 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
 
     let added = arkui::node_content_add_node(content, node);
     log::info(
-        log::SURFACE,
+        log::Component::Surface,
         &format!("create id={} added={added}", id.to_string_lossy()),
     );
     // 节点进了树之后才有布局位置；这份缓存供指针事件读取，之后由 area change 与窗口

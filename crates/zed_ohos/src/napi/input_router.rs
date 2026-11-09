@@ -24,7 +24,7 @@ use std::os::raw::{c_char, c_void};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::napi::arkui;
 use crate::napi::backend;
@@ -100,15 +100,6 @@ impl Target {
     }
 }
 
-/// 悬停状态在线上的写法：-1 还没收到过，0 离开了，1 在上面。日志沿用这一套。
-fn hovered_wire(hovered: Option<bool>) -> i32 {
-    match hovered {
-        None => -1,
-        Some(false) => 0,
-        Some(true) => 1,
-    }
-}
-
 /// 拖动时移动事件成批到达（实测每批 40 条），而这个位置的每一行都是输入线程上一次同步的
 /// hilog 调用。限频到每秒一行：排查时仍有按键与坐标的样本。
 const MOUSE_REPORT_WINDOW: Duration = Duration::from_millis(1000);
@@ -117,13 +108,10 @@ const MOUSE_REPORT_WINDOW: Duration = Duration::from_millis(1000);
 struct Input {
     /// 拖动那条路径的日志限频。
     mouse_report: RateLimit,
-    /// 单调时钟的原点。长按只关心两个时刻的差值，两处都取自这一个。
-    clock_start: Instant,
 }
 
 static INPUT: LazyLock<Input> = LazyLock::new(|| Input {
     mouse_report: RateLimit::new(MOUSE_REPORT_WINDOW),
-    clock_start: Instant::now(),
 });
 
 fn state() -> &'static Input {
@@ -146,9 +134,12 @@ const SCROLL_PHASE_END: i32 = 2;
 /// 触摸路径发给后端的按键固定是 1（左键）：这条路径本来就不带按键。
 const TOUCH_BUTTON: u32 = 1;
 
-/// 单调时钟的纳秒。长按只关心两个时刻的差值，两处都取自这一个函数。
+/// 单调时钟的纳秒。
+///
+/// 取绝对时刻而不是某个 Instant 的相对差值：这份值要交给探针去减 ArkUI 报的设备时刻，
+/// 那个数也是这个时钟的绝对纳秒。换成相对值，两边原点不同，减出来不是延迟。
 fn now_ns() -> i64 {
-    i64::try_from(state().clock_start.elapsed().as_nanos()).unwrap_or(i64::MAX)
+    probe::monotonic_ns()
 }
 
 /// 被丢掉的一次输入也要留下痕迹，而事件是成串来的：一事件一行会把日志填满。间隔由窗口
@@ -170,12 +161,16 @@ fn log_dropped(
         return;
     }
     log::info(
-        log::INPUT,
+        log::Component::Input,
         &format!(
             "dropped id={} type={} action={action} button={button} tool={tool} hover={} held={}",
             target.id().to_string_lossy(),
             event_type as i32,
-            hovered_wire(hovered),
+            match hovered {
+                None => "unset",
+                Some(true) => "inside",
+                Some(false) => "outside",
+            },
             if held { 1 } else { 0 }
         ),
     );
@@ -421,7 +416,7 @@ fn handle_mouse_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
         // 它记的是这个窗口收到的鼠标事件本身。
         if state().mouse_report.allow() {
             log::info(
-                log::INPUT,
+                log::Component::Input,
                 &format!("mouse action={action} button={button} at {x:.1},{y:.1}"),
             );
         }
@@ -442,7 +437,7 @@ fn handle_mouse_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
     let id = target.id().as_ptr();
     if state().mouse_report.allow() {
         log::info(
-            log::INPUT,
+            log::Component::Input,
             &format!("mouse action={action} button={button} at {x:.1},{y:.1}"),
         );
     }
@@ -537,7 +532,7 @@ fn handle_hover_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
     // 一个事实。悬停样式由应用自己画，指针进出就是它要重画的内容。
     // SAFETY: 分量事件非空，data 是它的字段。
     let inside = unsafe { (*component).data[0].i32_ } != 0;
-    // 三态在这里落地：还没收到过是 None，与「已经离开」是两个状态。
+    // 三态：还没收到过是 None，与「已经离开」是两个状态。
     let Some(changed) = target.with(|state| {
         let previous = state.hovered;
         if previous == Some(inside) {
@@ -550,7 +545,7 @@ fn handle_hover_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) -
     };
     if changed {
         log::info(
-            log::INPUT,
+            log::Component::Input,
             &format!(
                 "hover id={} inside={}",
                 target.id().to_string_lossy(),
@@ -645,7 +640,7 @@ fn handle_axis_event(raw: *mut ndk::ArkUI_NodeEvent, target: Option<&Target>) ->
         SCROLL_PHASE_UPDATE
     };
     log::info(
-        log::INPUT,
+        log::Component::Input,
         &format!(
             "axis tool={tool} action={action} dx={} dy={}",
             (dx * 100.0) as i32,
@@ -715,9 +710,7 @@ unsafe fn dispatch_node_event(raw: *mut ndk::ArkUI_NodeEvent) {
 }
 
 /// 长按的超时判定，每拍 vsync 调一次，放在 tick 之前。
-///
-/// SAFETY: 这个入口不收指针，也没有跨过 FFI 的借用。
-pub unsafe fn check_long_press() {
+pub fn check_long_press() {
     // 登记表是带锁的，但这条判定只在 ArkUI 线程上跑；vsync 回调与节点事件不是同一个
     // 线程时，这里会打出两个不同的值。
     static FIRST_THREAD: LazyLock<ThreadId> = LazyLock::new(|| std::thread::current().id());
@@ -726,7 +719,7 @@ pub unsafe fn check_long_press() {
     if !REPORTED.load(Ordering::Relaxed) && current != *FIRST_THREAD {
         REPORTED.store(true, Ordering::Relaxed);
         log::error(
-            log::INPUT,
+            log::Component::Input,
             &format!(
                 "long press check runs on {current:?} but its first call was on {FIRST_THREAD:?}"
             ),
@@ -755,7 +748,7 @@ pub unsafe fn check_long_press() {
     });
     for (id, start_x, start_y) in resolved {
         log::info(
-            log::INPUT,
+            log::Component::Input,
             &format!("long press id={}", id.to_string_lossy()),
         );
         backend::ohos_gpui_long_press(id.as_ptr(), start_x, start_y);

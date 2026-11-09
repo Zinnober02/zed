@@ -144,23 +144,7 @@ unsafe extern "C" {
     pub fn napi_throw_type_error(env: Env, code: *const c_char, message: *const c_char) -> c_int;
 }
 
-/// dladdr 在 libc.so 里；Dl_info 的布局与 NDK 的 dlfcn.h 一致。
-#[repr(C)]
-pub struct DlInfo {
-    pub filename: *const c_char,
-    pub base: *mut c_void,
-    pub symbol_name: *const c_char,
-    pub symbol_address: *mut c_void,
-}
 
-pub const R_OK: c_int = 4;
-
-unsafe extern "C" {
-    pub fn dladdr(address: *const c_void, info: *mut DlInfo) -> c_int;
-    pub fn access(path: *const c_char, mode: c_int) -> c_int;
-    pub fn getenv(name: *const c_char) -> *const c_char;
-    pub fn setenv(name: *const c_char, value: *const c_char, overwrite: c_int) -> c_int;
-}
 
 /// 就地终止进程。只有 fatal::stop 该调它：其余失败都还能继续。
 pub fn abort_now() -> ! {
@@ -173,7 +157,7 @@ pub fn environment(name: &[u8]) -> Option<String> {
         return None;
     };
     // SAFETY: key 是本进程里刚建好的 C 字符串。
-    let value = unsafe { getenv(key.as_ptr()) };
+    let value = unsafe { libc::getenv(key.as_ptr()) };
     if value.is_null() {
         return None;
     }
@@ -191,5 +175,5 @@ pub fn set_environment(name: &[u8], value: &[u8]) -> bool {
         return false;
     };
     // SAFETY: 两个名字都是本进程里刚建好的 C 字符串。
-    unsafe { setenv(key.as_ptr(), text.as_ptr(), 1) == 0 }
+    unsafe { libc::setenv(key.as_ptr(), text.as_ptr(), 1) == 0 }
 }

@@ -18,11 +18,6 @@ const GRANT_RECORD: &str = "/.home-grant-uri";
 /// 授权记录的上限。读到这个长度说明记录比它长，到手的只是一段半截 URI。
 const RECORD_LIMIT: usize = 511;
 
-const O_RDWR: c_int = 2;
-const STDOUT_FILENO: c_int = 1;
-const STDERR_FILENO: c_int = 2;
-const WNOHANG: c_int = 1;
-const SIGKILL: c_int = 9;
 /// 子进程最多等这么久：一个起不来的程序在 exec 就失败了，等它是短的。
 const WAIT_STEPS: c_int = 300;
 const WAIT_STEP_US: u32 = 10 * 1000;
@@ -58,15 +53,6 @@ unsafe extern "C" {
     ) -> c_int;
     fn OH_FileShare_ReleasePolicyErrorResult(errors: *mut PolicyError, error_num: u32);
 
-    // ---- 进程：真跑一次才知道能不能从这里执行 ----
-    fn fork() -> c_int;
-    fn execv(path: *const c_char, argv: *const *const c_char) -> c_int;
-    fn _exit(status: c_int) -> !;
-    fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
-    fn kill(pid: c_int, signal: c_int) -> c_int;
-    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
-    fn dup2(from: c_int, to: c_int) -> c_int;
-    fn usleep(micros: u32) -> c_int;
 }
 
 /// 一条记录里的 URI：末尾的空白不属于 URI，页面写的是一行。
@@ -92,14 +78,14 @@ fn activate_home_grant(root: &CStr) {
         Ok(bytes) => bytes,
         Err(_) => {
             log::info(
-                log::ENV,
+                log::Component::Env,
                 &format!("nothing to activate (no record at {record})"),
             );
             return;
         }
     };
     if bytes.is_empty() {
-        log::warn(log::ENV, "the home grant record is empty; not activating");
+        log::warn(log::Component::Env, "the home grant record is empty; not activating");
         return;
     }
     // 记录比缓冲区长说明到手的只是前半段：拿它去激活，要么给一个不存在的路径上了授权，
@@ -107,7 +93,7 @@ fn activate_home_grant(root: &CStr) {
     // 因为下游那条入口收的就是定长的一段。
     if bytes.len() > RECORD_LIMIT {
         log::error(
-            log::ENV,
+            log::Component::Env,
             &format!("the home grant record is longer than {RECORD_LIMIT} bytes; not activating"),
         );
         return;
@@ -128,10 +114,10 @@ fn activate_home_grant(root: &CStr) {
         unsafe { OH_FileShare_ActivatePermission(&mut policy, 1, &mut errors, &mut error_count) };
     let text = String::from_utf8_lossy(&uri[..length]).into_owned();
     if code == 0 {
-        log::info(log::ENV, &format!("home grant activated {text}"));
+        log::info(log::Component::Env, &format!("home grant activated {text}"));
     } else {
         log::warn(
-            log::ENV,
+            log::Component::Env,
             &format!("home grant activation failed code={code} uri={text}"),
         );
     }
@@ -146,7 +132,7 @@ fn activate_home_grant(root: &CStr) {
 /// HOME 由后端决定：它知道用户的家目录在哪里，而应用的数据留在这个沙箱里。这里拿到的
 /// 路径只是沙箱根目录，把它写进 HOME 会让用户装在自己家目录下的东西对每个子进程都不可见。
 pub fn set_root_dir(path: &CStr) {
-    log::info(log::ENV, &format!("setRootDir {}", path.to_string_lossy()));
+    log::info(log::Component::Env, &format!("setRootDir {}", path.to_string_lossy()));
     backend::ohos_gpui_set_root_dir(path.as_ptr());
     // 这台设备自带的 git 不读家目录的配置文件，但认环境里给的配置，而编辑器派生的每个
     // 子进程都会继承它。没有这一条，git 会拒绝碰任何属于用户的仓库——也就是编辑器打开的
@@ -158,7 +144,7 @@ pub fn set_root_dir(path: &CStr) {
     // 这个进程自己有的那一份报出来。
     let home = crate::napi::ffi::environment(b"HOME");
     log::info(
-        log::ENV,
+        log::Component::Env,
         &format!("setRootDir HOME={}", home.as_deref().unwrap_or("(unset)")),
     );
     activate_home_grant(path);
@@ -168,7 +154,7 @@ pub fn set_root_dir(path: &CStr) {
 fn set_environment(name: &[u8], value: &[u8]) {
     if !crate::napi::ffi::set_environment(name, value) {
         log::warn(
-            log::ENV,
+            log::Component::Env,
             &format!("cannot set {}", String::from_utf8_lossy(name)),
         );
     }
@@ -181,26 +167,26 @@ fn set_environment(name: &[u8], value: &[u8]) {
 /// 应用无论如何都要用的东西。
 pub fn home_exec_usable() -> bool {
     // SAFETY: 这一层只在页面报上根目录时调用一次；fork 之后子进程里只做系统调用。
-    let child = unsafe { fork() };
+    let child = unsafe { libc::fork() };
     if child == 0 {
         // SAFETY: 子进程里不做任何分配，只调 async-signal-safe 的那几个。
         unsafe {
-            let null = open(c"/dev/null".as_ptr(), O_RDWR);
+            let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
             if null >= 0 {
-                dup2(null, STDOUT_FILENO);
-                dup2(null, STDERR_FILENO);
+                libc::dup2(null, libc::STDOUT_FILENO);
+                libc::dup2(null, libc::STDERR_FILENO);
             }
             let argv = [
                 HOME_NODE.as_ptr(),
                 c"--version".as_ptr(),
                 std::ptr::null::<c_char>(),
             ];
-            execv(HOME_NODE.as_ptr(), argv.as_ptr());
-            _exit(127);
+            libc::execv(HOME_NODE.as_ptr(), argv.as_ptr());
+            libc::_exit(127);
         }
     }
     if child < 0 {
-        log::warn(log::ENV, "cannot start a probe process; exec unusable");
+        log::warn(log::Component::Env, "cannot start a probe process; exec unusable");
         return false;
     }
     let mut usable = false;
@@ -208,7 +194,7 @@ pub fn home_exec_usable() -> bool {
     let mut waited: c_int = 0;
     while waited < WAIT_STEPS {
         // SAFETY: child 是一个还没被回收的子进程，status 是本地的。
-        let done = unsafe { waitpid(child, &mut status, WNOHANG) };
+        let done = unsafe { libc::waitpid(child, &mut status, libc::WNOHANG) };
         if done == child {
             // 正常退出且状态为 0 才算跑起来了；被信号打死说明它连 exec 都没过。
             usable = status & 0x7F == 0 && (status >> 8) & 0xFF == 0;
@@ -218,14 +204,14 @@ pub fn home_exec_usable() -> bool {
             break;
         }
         // SAFETY: 只是让出这一小段时间。
-        unsafe { usleep(WAIT_STEP_US) };
+        unsafe { libc::usleep(WAIT_STEP_US) };
         waited += 10;
     }
     if !usable {
         // SAFETY: child 没有正常结束，先杀掉再回收，否则它会留下一个僵尸。
         unsafe {
-            kill(child, SIGKILL);
-            waitpid(child, &mut status, 0);
+            libc::kill(child, libc::SIGKILL);
+            libc::waitpid(child, &mut status, 0);
         }
     }
     usable

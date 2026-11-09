@@ -7,7 +7,7 @@
 //! 导出体返回的错误停在包装层、不能越过引擎的帧，这里它变成一条 JavaScript 错误。
 
 use std::ffi::CString;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
 use crate::napi::ffi::{self, CallbackInfo, Env, ValueRaw};
 use crate::napi::{log, wrap};
@@ -144,15 +144,18 @@ fn read_text(env: Env, raw: ValueRaw, index: usize, name: &str) -> Result<Argume
     }
 }
 
-fn read_int32(env: Env, raw: ValueRaw, index: usize, name: &str) -> Result<Argument, String> {
-    let mut kind: c_int = 0;
-    // SAFETY: env 与 raw 都来自这次回调。
-    let typed = unsafe { ffi::napi_typeof(env, raw, &mut kind) };
-    if typed != ffi::NAPI_OK || kind != ffi::NAPI_NUMBER {
+/// 一个实参必须是数字。类型判定只有一份实现，在 wrap 里。
+fn require_number(env: Env, raw: ValueRaw, index: usize, name: &str) -> Result<(), String> {
+    if wrap::value_type(env, raw) != ffi::NAPI_NUMBER {
         return Err(type_error(name, index, "a number"));
     }
+    Ok(())
+}
+
+fn read_int32(env: Env, raw: ValueRaw, index: usize, name: &str) -> Result<Argument, String> {
+    require_number(env, raw, index, name)?;
     let mut out: i32 = 0;
-    // SAFETY: env 与 raw 都来自这次回调。
+    // SAFETY: env 与 raw 都来自这次回调，类型刚刚判过。
     if unsafe { ffi::napi_get_value_int32(env, raw, &mut out) } != ffi::NAPI_OK {
         return Err(type_error(name, index, "a 32-bit integer"));
     }
@@ -160,14 +163,9 @@ fn read_int32(env: Env, raw: ValueRaw, index: usize, name: &str) -> Result<Argum
 }
 
 fn read_uint32(env: Env, raw: ValueRaw, index: usize, name: &str) -> Result<Argument, String> {
-    let mut kind: c_int = 0;
-    // SAFETY: env 与 raw 都来自这次回调。
-    let typed = unsafe { ffi::napi_typeof(env, raw, &mut kind) };
-    if typed != ffi::NAPI_OK || kind != ffi::NAPI_NUMBER {
-        return Err(type_error(name, index, "a number"));
-    }
+    require_number(env, raw, index, name)?;
     let mut out: u32 = 0;
-    // SAFETY: env 与 raw 都来自这次回调。
+    // SAFETY: 同上。
     if unsafe { ffi::napi_get_value_uint32(env, raw, &mut out) } != ffi::NAPI_OK {
         return Err(type_error(name, index, "an unsigned 32-bit integer"));
     }
@@ -231,13 +229,13 @@ pub unsafe extern "C" fn dispatch(env: Env, info: CallbackInfo) -> ValueRaw {
     };
     if read != ffi::NAPI_OK {
         let message = format!("{}: the arguments could not be read", export.name);
-        log::warn(log::GLUE, &message);
+        log::warn(log::Component::Glue, &message);
         return throw_error(env, &message);
     }
     let wanted = slot_count(export);
     if argc < wanted {
         let message = format!("{} needs {wanted} argument(s), got {argc}", export.name);
-        log::warn(log::GLUE, &format!("{}: {message}", export.name));
+        log::warn(log::Component::Glue, &format!("{}: {message}", export.name));
         return throw_type_error(env, &message);
     }
     let mut arguments: [Argument; MAX_SLOTS] = [const { Argument::Int32(0) }; MAX_SLOTS];
@@ -257,7 +255,7 @@ pub unsafe extern "C" fn dispatch(env: Env, info: CallbackInfo) -> ValueRaw {
                 filled += 1;
             }
             Err(message) => {
-                log::warn(log::GLUE, &format!("{}: {message}", export.name));
+                log::warn(log::Component::Glue, &format!("{}: {message}", export.name));
                 return throw_type_error(env, &message);
             }
         }
@@ -279,9 +277,16 @@ pub unsafe extern "C" fn dispatch(env: Env, info: CallbackInfo) -> ValueRaw {
             }
             out
         }
-        Ok(Outcome::Value(value)) => value,
+        Ok(Outcome::Value(value)) => {
+            // 空指针在这里拦一次：交上去引擎收到的是一个没有对应值的怪东西，而这一层
+            // 是唯一还看得见它的地方。
+            if value.is_null() {
+                return throw_error(env, "the glue was given no value to answer with");
+            }
+            value
+        }
         Err(message) => {
-            log::warn(log::GLUE, &format!("{} threw: {message}", export.name));
+            log::warn(log::Component::Glue, &format!("{} threw: {message}", export.name));
             throw_error(env, message)
         }
     }

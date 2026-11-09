@@ -1061,41 +1061,43 @@ pub(crate) fn modifiers() -> crate::Modifiers {
 /// 焦点离开之后，按下的修饰键不会再有抬起事件送达，状态卡在按下会让此后的输入
 /// 全部被当成快捷键，所以焦点丢失时要复位。
 fn forget_modifiers() {
+    CAPTURED.with(|captured| captured.borrow_mut().clear());
     if MODIFIERS.swap(0, Ordering::SeqCst) != 0 {
         vk::log("[gpui_ohos] modifiers reset after focus loss");
     }
 }
 
-thread_local! {
-    /// Code of the key whose down event reached the application, or 0 when none did. The input
-    /// method takes the down of the keys it handles itself and lets the up through, so an up
-    /// without a down is that case rather than a stray event.
-    static PRESSED_KEY: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
-    /// When that down arrived. A release never follows a press that the input method took,
-    /// and one is dropped as well when focus leaves the window mid-press, so a code left
-    /// behind would make the next release of the same key look paired up and be dropped.
-    /// The age is what tells the two apart.
-    static PRESSED_AT: std::cell::Cell<Option<std::time::Instant>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// How long a press may stay unanswered before its release counts as a press of its own.
-///
-/// The pair only ever distinguishes "this release had its own press" from "the input method
-/// took the press", so the number wants to be longer than any deliberate single press and
-/// shorter than the time between two separate ones.
-const PRESS_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
-
 fn is_modifier_key(code: i32) -> bool {
     matches!(code, 2072 | 2073 | 2047 | 2048 | 2045 | 2046 | 2076 | 2077)
 }
 
-/// Keys the application acts on when they go down, and which the input method also uses while
-/// it composes: it takes their down (enter accepts a candidate, backspace edits the pinyin,
-/// the arrows pick one) and the application is left with the up, which on its own types
-/// nothing.
-fn is_press_key(code: i32) -> bool {
-    matches!(code, 2012..=2015 | 2049 | 2054 | 2055 | 2068..=2071 | 2081..=2083)
+thread_local! {
+    /// Keys whose press the editor took, so their release goes to the editor too.
+    ///
+    /// Only this thread produces key events, and a press that never gets its
+    /// release (a window that loses focus mid-press) is dropped by
+    /// `forget_modifiers`.
+    static CAPTURED: std::cell::RefCell<std::collections::HashSet<i32>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// Keys that act on their own without typing anything: navigation, editing and
+/// the function keys.
+///
+/// These are the keys the input method wants while a word is being composed -
+/// arrows pick a candidate, backspace edits the pinyin, enter commits - and the
+/// ones the editor wants the rest of the time.
+fn is_command_key(code: i32) -> bool {
+    matches!(
+        code,
+        2012..=2015           // arrows
+            | 2049            // tab
+            | 2054            // enter
+            | 2055            // backspace
+            | 2068..=2071     // page up, page down, escape, delete
+            | 2081..=2083     // home, end, insert
+            | 2090..=2101     // function keys
+    )
 }
 
 fn update_modifiers(code: i32, down: bool) -> crate::Modifiers {
@@ -1114,86 +1116,79 @@ fn update_modifiers(code: i32, down: bool) -> crate::Modifiers {
     modifiers()
 }
 
-/// Keys GPUI must see before the input method: modifiers, navigation and any
-/// shortcut combination. Everything else is text and goes to the input method.
-fn is_gpui_key(code: i32, modifiers: crate::Modifiers) -> bool {
-    // Only shortcuts are taken before the input method. Navigation and editing
-    // keys are left to it as well, because it needs them while it composes:
-    // backspace edits the pinyin, the arrows pick a candidate, escape cancels
-    // and enter accepts. Whatever it does not consume comes back through the
-    // post input method callback, so the editor still sees every key.
-    is_modifier_key(code)
-        || modifiers.control
-        || modifiers.alt
-        || modifiers.platform
-        || matches!(code, 2090..=2101) // function keys
-}
-
-/// Pre-IME key event. Returns true to consume it so the input method never
-/// sees it.
+/// Pre-IME key event: the first of the three dispatches the platform makes.
+///
+/// A key consumed here never reaches the input method or the callback after it.
+/// Three kinds of key are settled right here:
+///
+/// - modifiers, which are forwarded as state changes and not consumed, because
+///   the input method recognises its own switching combinations by seeing them
+///   go down;
+/// - anything held with control, alt or meta, which is a shortcut and outranks
+///   a word is being composed;
+/// - every other key is left to the input method.
+///
+/// Command keys belong to that last group, and it is deliberate: whether the
+/// editor or the input method should act on an arrow or a backspace depends on
+/// whether a word is being composed, and nothing observable says so. What is
+/// observable is the outcome - a key the input method took does not come back,
+/// one it left comes back through `key_event` - so the decision is made there
+/// instead of being guessed here.
 pub fn key_pre_ime(id: &str, action: i32, code: i32, _unicode: i32) -> bool {
     let down = action == 0;
     let modifiers = update_modifiers(code, down);
     if is_modifier_key(code) {
         dispatch_modifiers(id, modifiers);
-        // The input method never sees a consumed event, and it needs the
-        // modifier state to recognise its own switch shortcuts, so modifiers are
-        // forwarded to it as well as to the application.
         return false;
     }
-    // Shift or Super with space switches input methods here; Ctrl with space is
-    // the application's completion shortcut, so it stays consumed.
-    let is_switch_combo = code == 2050
-        && (modifiers.shift || modifiers.platform)
-        && !modifiers.control
-        && !modifiers.alt;
-    if is_switch_combo {
-        dispatch_modifiers(id, modifiers);
-        return false;
+    // A shortcut takes the whole press, release included: the editor acts on the
+    // press, and letting the release through would hand the input method half a
+    // key cycle it never saw the start of.
+    if CAPTURED.with(|captured| captured.borrow().contains(&code)) {
+        if !down {
+            CAPTURED.with(|captured| captured.borrow_mut().remove(&code));
+            dispatch_key(id, false, code, modifiers);
+        } else {
+            dispatch_key(id, true, code, modifiers);
+        }
+        return true;
     }
-    if !is_gpui_key(code, modifiers) {
-        return false;
+    if down && (modifiers.control || modifiers.alt || modifiers.platform) {
+        CAPTURED.with(|captured| captured.borrow_mut().insert(code));
+        dispatch_key(id, true, code, modifiers);
+        return true;
     }
-    dispatch_key(id, down, code, modifiers);
-    true
+    // Everything else - text and the editing keys alike - goes to the input
+    // method first. What it does not take comes back through `key_event`.
+    false
 }
 
-/// Post-IME key event (action: 0 = down, 1 = up). The NDK reports the Unicode
-/// value for printable keys.
+/// Post-IME key event: the keys the input method did not take.
+///
+/// The input method has had its turn, so whatever arrives here is the editor's.
+/// A key that types something is text and enters through the input handler; a
+/// command key is a keystroke the editor acts on.
 pub fn key_event(id: &str, action: i32, code: i32, unicode: i32) {
     let down = action == 0;
     let modifiers = update_modifiers(code, down);
-    if is_modifier_key(code) {
-        dispatch_modifiers(id, modifiers);
+    vk::log(&format!(
+        "[gpui_ohos] postime code={code} action={action} unicode={unicode} command={}",
+        is_command_key(code),
+    ));
+    if is_command_key(code) {
+        // Both halves of a command key go to the editor. A release on its own
+        // would be one the input method took, and the editor never saw its
+        // press, so acting on it would fire a command the user gave to the
+        // input method instead.
+        dispatch_key(id, down, code, modifiers);
         return;
     }
-    // A key that types a character is text, and text enters the application the same way the
-    // input method's own commits do. The input method hands over the keys it composes with and
-    // leaves the rest - digits, punctuation - to this callback, and a key event by itself types
-    // nothing: the editor takes text through its input handler alone.
+    if !down {
+        return;
+    }
     if let Some(text) = typed_text(code, unicode, modifiers) {
-        if down {
-            dispatch_text(id, &text);
-        }
-        return;
+        dispatch_text(id, &text);
     }
-    if down {
-        PRESSED_KEY.with(|cell| cell.set(code));
-        PRESSED_AT.with(|cell| cell.set(Some(std::time::Instant::now())));
-    } else {
-        let previous = PRESSED_KEY.with(|cell| cell.replace(0));
-        let pressed_at = PRESSED_AT.with(|cell| cell.take());
-        let had_down =
-            previous == code && pressed_at.is_some_and(|at| at.elapsed() < PRESS_STALE_AFTER);
-        if !had_down && is_press_key(code) {
-            // Nothing was composing by the time an unconsumed up arrived, so the press is
-            // rebuilt here: without the down the application never sees this key at all, and
-            // the terminal and the editor both act on the down.
-            vk::log(&format!("[gpui_ohos] press rebuilt for key up code={code}"));
-            dispatch_key(id, true, code, modifiers);
-        }
-    }
-    dispatch_key(id, down, code, modifiers);
 }
 
 /// The character a key types, for the keys that type anything at all.

@@ -52,7 +52,7 @@ impl Vsync {
         let result = unsafe { ndk::OH_NativeVSync_GetPeriod(self.raw, &mut period) };
         if result == 0 && period > 0 {
             log::info(
-                log::FRAME,
+                log::Component::Frame,
                 &format!(
                     "{when} period={period} ns ({} Hz)",
                     NANOSECONDS_PER_SECOND / period
@@ -60,7 +60,7 @@ impl Vsync {
             );
         } else {
             log::warn(
-                log::FRAME,
+                log::Component::Frame,
                 &format!("{when} GetPeriod result={result} period={period}"),
             );
         }
@@ -110,7 +110,7 @@ unsafe extern "C" fn on_vsync(_timestamp: c_longlong, _data: *mut c_void) {
     // 长按的判定不能只在收到事件时做：手指按住不动，事件就不来。这里每拍看一眼，超时的
     // 那些由它定成长按。放在 Tick 之前，判出来的那次长按与这一帧一起呈现。
     // SAFETY: 这个入口不收指针，也没有跨过 FFI 的借用。
-    unsafe { input_router::check_long_press() };
+    input_router::check_long_press();
     // 帧归平台线程所有；这里只说明显示已经准备好一幅。
     backend::ohos_gpui_tick();
     // 回调自己也要记：下一拍照旧从这个源发出。
@@ -133,12 +133,12 @@ pub fn set_rate_range(min: i32, max: i32, expected: i32) {
         state.rate_max = max;
         state.rate_expected = expected;
         log::info(
-            log::FRAME,
+            log::Component::Frame,
             &format!("range {min}..{max} expected={expected}"),
         );
     } else {
         log::warn(
-            log::FRAME,
+            log::Component::Frame,
             &format!("ignoring range {min}..{max} expected={expected}"),
         );
     }
@@ -151,7 +151,7 @@ pub fn ensure_started() {
         return;
     }
     let Some(vsync) = Vsync::create() else {
-        log::error(log::FRAME, "no vsync source; the frame loop cannot start");
+        log::error(log::Component::Frame, "no vsync source; the frame loop cannot start");
         return;
     };
     vsync.report_period("created");
@@ -159,7 +159,7 @@ pub fn ensure_started() {
     let ranged = vsync.set_expected_rate_range(state.rate_min, state.rate_max, state.rate_expected);
     if ranged == 0 {
         log::info(
-            log::FRAME,
+            log::Component::Frame,
             &format!(
                 "requested range {}..{} expected={}",
                 state.rate_min, state.rate_max, state.rate_expected
@@ -167,11 +167,11 @@ pub fn ensure_started() {
         );
         vsync.report_period("after-range");
     } else {
-        log::warn(log::FRAME, "SetExpectedFrameRateRange unavailable");
+        log::warn(log::Component::Frame, "SetExpectedFrameRateRange unavailable");
     }
     vsync.request_frame();
     state.vsync = Some(vsync);
-    log::info(log::FRAME, "started");
+    log::info(log::Component::Frame, "started");
 }
 
 /// 当前请求的帧率范围；建 surface 时要把它交给 XComponent。

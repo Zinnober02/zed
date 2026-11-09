@@ -17,25 +17,25 @@ const SHIM_NAME: &[u8] = b"liburing_shim.so";
 
 /// 本库自己的路径。dladdr 收一个地址，这里给它一个落在本库里的函数。
 fn own_path() -> Option<Vec<u8>> {
-    let mut info = ffi::DlInfo {
-        filename: core::ptr::null(),
-        base: core::ptr::null_mut(),
-        symbol_name: core::ptr::null(),
-        symbol_address: core::ptr::null_mut(),
+    let mut info = libc::Dl_info {
+        dli_fname: core::ptr::null(),
+        dli_fbase: core::ptr::null_mut(),
+        dli_sname: core::ptr::null(),
+        dli_saddr: core::ptr::null_mut(),
     };
     let address = install as *const () as *const c_void;
     // SAFETY: 地址落在本库的代码段里，info 是按 NDK 的布局给出的结构。
-    let found = unsafe { ffi::dladdr(address, &mut info) };
-    if found == 0 || info.filename.is_null() {
+    let found = unsafe { libc::dladdr(address, &mut info) };
+    if found == 0 || info.dli_fname.is_null() {
         log::line(
-            log::SHIM,
-            log::ERROR,
+            log::Component::Shim,
+            log::Level::Error,
             "dladdr failed, children keep the sandbox default errno",
         );
         return None;
     }
     // SAFETY: dladdr 成功时 filename 指向一个 NUL 结尾的路径，且活到进程结束。
-    let path = unsafe { CStr::from_ptr(info.filename) };
+    let path = unsafe { CStr::from_ptr(info.dli_fname) };
     Some(path.to_bytes().to_vec())
 }
 
@@ -47,28 +47,13 @@ fn directory_of(path: &[u8]) -> Option<&[u8]> {
 
 /// 已有 LD_PRELOAD 时用冒号合并，空值当作没有。
 fn set_preload(path: &[u8]) -> bool {
-    let Ok(name) = CString::new("LD_PRELOAD") else {
-        return false;
-    };
-    // SAFETY: name 是本进程里刚建好的 C 字符串。
-    let current = unsafe { ffi::getenv(name.as_ptr()) };
-    let existing: &[u8] = if current.is_null() {
-        &[]
-    } else {
-        // SAFETY: getenv 返回的是进程环境里那一格的 C 字符串。
-        unsafe { CStr::from_ptr(current) }.to_bytes()
-    };
+    let existing = ffi::environment(b"LD_PRELOAD").unwrap_or_default();
     let mut merged = path.to_vec();
     if !existing.is_empty() {
         merged.push(b':');
-        merged.extend_from_slice(existing);
+        merged.extend_from_slice(existing.as_bytes());
     }
-    let Ok(merged_text) = CString::new(merged) else {
-        return false;
-    };
-    // SAFETY: 两个名字都是本进程里刚建好的 C 字符串。
-    unsafe { ffi::setenv(name.as_ptr(), merged_text.as_ptr(), 1) };
-    true
+    ffi::set_environment(b"LD_PRELOAD", &merged)
 }
 
 /// 库加载时就跑：shim 缺失只记一行日志，应用照旧能起来。
@@ -79,8 +64,8 @@ pub fn install() {
     let own_text = String::from_utf8_lossy(&own).into_owned();
     let Some(directory) = directory_of(&own) else {
         log::line(
-            log::SHIM,
-            log::ERROR,
+            log::Component::Shim,
+            log::Level::Error,
             &format!("{own_text} has no directory"),
         );
         return;
@@ -92,18 +77,18 @@ pub fn install() {
         return;
     };
     // SAFETY: shim_c 是本进程里刚建好的 C 字符串。
-    if unsafe { ffi::access(shim_c.as_ptr(), ffi::R_OK) } != 0 {
+    if unsafe { libc::access(shim_c.as_ptr(), libc::R_OK) } != 0 {
         log::line(
-            log::SHIM,
-            log::ERROR,
+            log::Component::Shim,
+            log::Level::Error,
             &format!("{shim_text} is missing, node children keep the sandbox default errno"),
         );
         return;
     }
     if set_preload(&shim) {
         log::line(
-            log::SHIM,
-            log::INFO,
+            log::Component::Shim,
+            log::Level::Info,
             &format!("children preload {shim_text}"),
         );
     }
