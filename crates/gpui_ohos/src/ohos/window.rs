@@ -179,7 +179,11 @@ pub(crate) struct WindowShared {
     /// stops ticking it and drops its reference.
     closed: Cell<bool>,
     /// The last visibility GPUI asked for, so repeated requests are a no-op.
-    virtual_keyboard_visible: Cell<bool>,
+    /// 上一次的键盘请求：可见性与它所属的焦点代数。
+    ///
+    /// 两者一起才是一个输入目标：切换标签页时可见性不变、代数变了，那是一次新的
+    /// 请求，必须让输入法重新绑到新目标上。
+    keyboard_target: Cell<(bool, u64)>,
     atlas: Arc<OhosAtlas>,
     /// Atlas regions that were taken but not yet copied into a texture: a frame
     /// can be dropped before its command buffer runs, and the atlas has already
@@ -246,7 +250,7 @@ impl WindowShared {
             frame_count: Cell::new(0),
             ime_text: RefCell::new(None),
             closed: Cell::new(false),
-            virtual_keyboard_visible: Cell::new(false),
+            keyboard_target: Cell::new((false, 0)),
             atlas: Arc::new(OhosAtlas::new()),
             pending_uploads: RefCell::new(Vec::new()),
             present_due: Cell::new(true),
@@ -294,19 +298,33 @@ impl WindowShared {
         self.present_due.set(true);
     }
 
-    /// The editor's text around the caret, where that text starts (UTF-16), the
-    /// caret (UTF-16) and the caret rect, mirrored to the input method.
+    /// 光标两侧的文本、光标与锚点的位置（都是 UTF-16），以及光标矩形。
     ///
-    /// The caret is read on every frame: the input method follows it with its
-    /// candidate window, so it must not lag behind. The text is read again only
-    /// when it may have changed, which `text_around_caret` decides.
-    pub(crate) fn ime_context(&self) -> Option<(Arc<String>, usize, usize, Bounds<Pixels>)> {
+    /// 光标每一拍都读：输入法靠它跟随候选窗，慢了就会落在后面。文本只在可能变过时
+    /// 重读，由 `text_around_caret` 决定。
+    ///
+    /// 三个量一次取出来，不从不同来源拼：分开取会让文本与索引不属于同一刻。
+    pub(crate) fn ime_context(&self) -> Option<TextAroundCaret> {
         let cursor = self.ime_cursor.get();
         let mut guard = self.input_handler.borrow_mut();
         let handler = guard.as_mut()?;
-        let caret = handler.selected_text_range(true)?.range.end;
+        let selection = handler.selected_text_range(true)?;
+        let caret = selection.range.end;
+        let anchor = selection.range.start;
         let (text, start) = self.text_around_caret(handler, caret)?;
-        Some((text, start, caret, cursor))
+        // 切点按 UTF-16 单位算：一个非基本平面字符占两个单位，按字符数切会把索引与
+        // 输入法那侧的单位对不上。
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let caret_in_window = caret.saturating_sub(start).min(units.len());
+        let left = String::from_utf16_lossy(&units[..caret_in_window]);
+        let right = String::from_utf16_lossy(&units[caret_in_window..]);
+        Some(TextAroundCaret {
+            left,
+            right,
+            cursor_index: caret_in_window as i32,
+            anchor_index: anchor.saturating_sub(start) as i32,
+            cursor,
+        })
     }
 
     /// The text the input method mirrors: a window of the document around the
@@ -470,15 +488,7 @@ impl WindowShared {
                 4 => "right",
                 _ => return,
             };
-            self.dispatch_input(PlatformInput::KeyDown(crate::KeyDownEvent {
-                keystroke: crate::Keystroke {
-                    modifiers: Default::default(),
-                    key: key.to_string(),
-                    key_char: None,
-                },
-                is_held: false,
-                prefer_character_input: false,
-            }));
+            self.dispatch_logical_key(key, None, 1);
             return;
         }
         let mut guard = self.input_handler.borrow_mut();
@@ -496,7 +506,7 @@ impl WindowShared {
         // input method takes the press, hands back "delete this empty span", and the
         // terminal never saw a backspace at all. There is nothing to delete there, so
         // the key is dispatched once the handler is released and the view decides.
-        let mut keys_to_dispatch: Option<(&'static str, usize)> = None;
+        let mut keys_to_dispatch: Option<(Key, usize)> = None;
         match command {
             ImeCommand::Commit(text) => insert_text(handler, text),
             ImeCommand::Backspace(count) => {
@@ -508,7 +518,7 @@ impl WindowShared {
                     Some(range) if !range.is_empty() => {
                         handler.replace_text_in_range(Some(range), "");
                     }
-                    _ => keys_to_dispatch = Some(("backspace", (*count).max(1))),
+                    _ => keys_to_dispatch = Some((Key::BACKSPACE, (*count).max(1))),
                 }
             }
             ImeCommand::DeleteForward(count) => {
@@ -520,7 +530,7 @@ impl WindowShared {
                     Some(range) if !range.is_empty() => {
                         handler.replace_text_in_range(Some(range), "");
                     }
-                    _ => keys_to_dispatch = Some(("delete", (*count).max(1))),
+                    _ => keys_to_dispatch = Some((Key::DELETE, (*count).max(1))),
                 }
             }
             ImeCommand::Preview { text, start, end } => {
@@ -535,21 +545,33 @@ impl WindowShared {
             ImeCommand::ClearPreview => {
                 handler.unmark_text();
             }
+            // 输入法替应用接下的回车：按键路径上不会有它了，这里补一次分派。
+            ImeCommand::Enter => keys_to_dispatch = Some((Key::ENTER, 1)),
             ImeCommand::MoveCursor(_) => {}
         }
         drop(guard);
         if let Some((key, count)) = keys_to_dispatch {
-            for _ in 0..count {
-                self.dispatch_input(PlatformInput::KeyDown(crate::KeyDownEvent {
-                    keystroke: crate::Keystroke {
-                        modifiers: Default::default(),
-                        key: key.to_string(),
-                        key_char: None,
-                    },
-                    is_held: false,
-                    prefer_character_input: false,
-                }));
-            }
+            self.dispatch_logical_key(key.name, key.text, count);
+        }
+    }
+
+    /// 把一个逻辑按键投给输入处理器：动作发生在按下，抬起只用来配对。
+    ///
+    /// 两者都要发。只发按下的话，编辑器那边的按键状态永远停在「按住」，下一次同名
+    /// 按键会被当成重复而不是新的一次。
+    fn dispatch_logical_key(&self, key: &str, text: Option<char>, count: usize) {
+        for _ in 0..count {
+            let keystroke = crate::Keystroke {
+                modifiers: Default::default(),
+                key: key.to_string(),
+                key_char: text.map(|text| text.to_string()),
+            };
+            self.dispatch_input(PlatformInput::KeyDown(crate::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }));
+            self.dispatch_input(PlatformInput::KeyUp(crate::KeyUpEvent { keystroke }));
         }
     }
 
@@ -1124,17 +1146,20 @@ impl PlatformWindow for OhosWindow {
         self.shared.ime_cursor.set(bounds);
     }
 
-    fn set_virtual_keyboard_visible(&self, visible: bool) {
-        // GPUI reports this on every focus change, and showing an already
-        // visible input method resets a composing (Chinese) pre-edit.
-        if self.shared.virtual_keyboard_visible.replace(visible) == visible {
+    fn set_virtual_keyboard_visible(&self, visible: bool, focus_generation: u64) {
+        // 去重按「可见性加焦点代数」。只看可见性的话，切换标签页前后都是要显示、
+        // 值不变，于是输入法会一直绑在旧的那个编辑目标上，候选窗跟着焦点过去。
+        let previous = self
+            .shared
+            .keyboard_target
+            .replace((visible, focus_generation));
+        if previous == (visible, focus_generation) {
             return;
         }
-        // The request names its window: one input method client serves the whole
-        // process, and which window it belongs to decides whether the system
-        // accepts showing it at all.
+        // 请求带着窗口编号：一个输入法客户端服务整个进程，绑定到哪个窗口决定了系统
+        // 会不会接受这次显示。
         if visible {
-            super::inputmethod::show(self.shared.id());
+            super::inputmethod::show(self.shared.id(), focus_generation);
         } else {
             super::inputmethod::hide(self.shared.id());
         }
@@ -1692,6 +1717,41 @@ pub(super) fn build_draw_list(
 /// The marked range is used whenever it is still there: the input method may finish its
 /// preview before it reports the confirmation, and by then the mark is gone, so replacing it
 /// would land nowhere and the confirmed composition would be lost.
+/// 光标两侧的文本与它的位置，同属一版。
+///
+/// 三个索引都以 UTF-16 计，坐标基于 `left + right`。
+pub(crate) struct TextAroundCaret {
+    pub(crate) left: String,
+    pub(crate) right: String,
+    pub(crate) cursor_index: i32,
+    pub(crate) anchor_index: i32,
+    pub(crate) cursor: Bounds<Pixels>,
+}
+
+/// 输入法交下来的一个功能键。
+///
+/// `text` 是这个键携带的字符，与 Qt 给 QKeyEvent 的一致：回车是回车符，退格与删除是
+/// 控制字符。编辑器据它区分「按了回车」与「打了一个换行字符」。
+struct Key {
+    name: &'static str,
+    text: Option<char>,
+}
+
+impl Key {
+    const BACKSPACE: Key = Key {
+        name: "backspace",
+        text: Some('\u{8}'),
+    };
+    const DELETE: Key = Key {
+        name: "delete",
+        text: Some('\u{7f}'),
+    };
+    const ENTER: Key = Key {
+        name: "enter",
+        text: Some('\u{d}'),
+    };
+}
+
 fn insert_text(handler: &mut PlatformInputHandler, text: &str) {
     let range = handler.marked_text_range().or_else(|| {
         handler

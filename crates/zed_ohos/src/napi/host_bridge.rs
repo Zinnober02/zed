@@ -435,7 +435,10 @@ unsafe extern "C" fn close_answer_on_js(
     // SAFETY: 同上。
     let answer = unsafe { Box::from_raw(data.cast::<CloseAnswer>()) };
     if env.is_null() || !answer.deferred.resolve_boolean(answer.allows) {
-        log::warn(log::Component::Host, "no environment left to settle a close question");
+        log::warn(
+            log::Component::Host,
+            "no environment left to settle a close question",
+        );
     }
 }
 
@@ -598,13 +601,13 @@ unsafe extern "C" fn answer_close(id: *const c_char, allows: bool) {
 fn settle_unreachable(deferred: wrap::Deferred, id: &[u8], why: &str) {
     log::warn(
         log::Component::Host,
-        &format!(
-            "close question for {} settled here: {why}",
-            shown(id)
-        ),
+        &format!("close question for {} settled here: {why}", shown(id)),
     );
     if !deferred.resolve_boolean(true) {
-        log::warn(log::Component::Host, "a close question could not be settled at all");
+        log::warn(
+            log::Component::Host,
+            "a close question could not be settled at all",
+        );
     }
 }
 
@@ -726,7 +729,10 @@ pub fn set_host_ops(env: *mut c_void, id: &[u8], ops: *mut c_void) {
     // 它的命令都会失败。下面那几行日志是唯一的报告。
     let op_queue = wrap::Queue::create(env, ops, c"gpui_window_op".to_bytes(), op_on_js);
     if op_queue.is_none() {
-        log::error(log::Component::Host, &format!("no operation queue for {name}"));
+        log::error(
+            log::Component::Host,
+            &format!("no operation queue for {name}"),
+        );
     }
     // 查询要一份答案，答案只能在这个窗口自己的线程上产生，所以走自己的队列。
     let query_queue = wrap::Queue::create(env, ops, c"gpui_window_query".to_bytes(), query_on_js);
@@ -743,7 +749,10 @@ pub fn set_host_ops(env: *mut c_void, id: &[u8], ops: *mut c_void) {
             close_answer_on_js,
         );
         if queue.is_none() {
-            log::error(log::Component::Host, &format!("no close answer queue for {name}"));
+            log::error(
+                log::Component::Host,
+                &format!("no close answer queue for {name}"),
+            );
         }
         queue
     });

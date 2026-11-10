@@ -864,8 +864,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
     #[cfg(target_env = "ohos")]
     fn on_virtual_keyboard_hidden_by_user(&self, _callback: Box<dyn FnMut()>) {}
+    /// 输入法的可见请求，带着这次请求所属的焦点代数。
+    ///
+    /// 代数标识「哪一个输入目标」：同一个目标重复聚焦不改变它，真正换到另一个目标
+    /// 才会加一。没有它就无法区分「重复通知」与「换了标签页」，而后者必须解绑旧的
+    /// 输入目标，否则它的候选窗会跟过去。
     #[cfg(target_env = "ohos")]
-    fn set_virtual_keyboard_visible(&self, _visible: bool) {}
+    fn set_virtual_keyboard_visible(&self, _visible: bool, _focus_generation: u64) {}
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>);
     fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>);
     fn on_moved(&self, callback: Box<dyn FnMut()>);

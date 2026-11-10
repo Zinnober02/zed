@@ -5,7 +5,9 @@ mod display;
 mod frame_probe;
 mod host;
 mod input_probe;
+mod input_queue;
 mod inputmethod;
+mod key_router;
 mod keyboard;
 mod platform;
 mod protocol_fields;
@@ -20,7 +22,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Condvar, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -837,17 +839,29 @@ fn tick_platform(platform: &Rc<OhosPlatform>) {
         platform.surface_destroyed(&id);
     }
     let ime_started = Instant::now();
-    for command in inputmethod::drain() {
-        platform.handle_ime(command);
+    // 输入法的编辑指令不再在这里整批取走：它们与按键、文本一起进同一个队列，由
+    // tick 里的 run_queued_input 按到达顺序逐条执行。这一段只保留探测计时。
+    // 刚绑定成功的那一拍要把上下文推一遍：前一帧的快照还停在旧会话上，而 update_context
+    // 见数据没变就不发，输入法手里于是没有文本与光标。
+    if inputmethod::take_context_request() {
+        inputmethod::forget_context();
     }
     let probe_started = std::time::Instant::now();
     let ime_context = platform.ime_context();
     ime_probe::record(
         probe_started.elapsed().as_micros() as u32,
-        ime_context.as_ref().map_or(0, |context| context.0.len()),
+        ime_context
+            .as_ref()
+            .map_or(0, |context| context.left.len() + context.right.len()),
     );
-    if let Some((text, start, caret, cursor)) = ime_context {
-        inputmethod::update_context(&text, start, caret, cursor);
+    if let Some(context) = ime_context {
+        inputmethod::update_context(
+            context.left,
+            context.right,
+            context.cursor_index,
+            context.anchor_index,
+            context.cursor,
+        );
     }
     // The input method binds to a window only while that window holds focus, so a
     // request made while another window was focused is replayed here once it does.
@@ -1031,233 +1045,118 @@ pub fn scroll(id: &str, x: f32, y: f32, delta_x: f32, delta_y: f32, phase: i32) 
     });
 }
 
-/// 键盘修饰键的状态，由 NDK 的按键事件累积出来。
-///
-/// 按键事件到达的是 ArkUI 线程，窗口事件在平台线程上分派，所以这里必须是进程级
-/// 共享的状态：任意一侧改用线程局部变量，另一侧读到的就是自己的默认值，
-/// Ctrl/Shift/Alt + 点击会丢掉修饰键。
-static MODIFIERS: AtomicU8 = AtomicU8::new(0);
+/// 光标两侧的文本与位置，供输入法上下文通知使用。
+pub(crate) struct ImeContext {
+    pub(crate) left: String,
+    pub(crate) right: String,
+    pub(crate) cursor_index: i32,
+    pub(crate) anchor_index: i32,
+    pub(crate) cursor: (f64, f64, f64, f64),
+}
 
-const MODIFIER_CONTROL: u8 = 1 << 0;
-const MODIFIER_ALT: u8 = 1 << 1;
-const MODIFIER_SHIFT: u8 = 1 << 2;
-const MODIFIER_PLATFORM: u8 = 1 << 3;
+/// 输入法会话的当前代数。
+pub(crate) fn current_generation() -> u64 {
+    input_queue::generation()
+}
+
+/// 平台线程每拍执行队列里的输入。
+///
+/// 三条路径（按键、文本、输入法指令）在入口处按到达顺序线性化，此后不再二次乱序：
+/// 一条执行完才取下一条，执行过程中不再创建可能插队的异步任务。
+///
+/// 代际对不上的直接丢掉：那是旧会话排进来的，落在新窗口上会把文字插进用户已经离开
+/// 的地方。
+fn run_queued_input(platform: &OhosPlatform) {
+    for envelope in input_queue::drain() {
+        if envelope.generation != input_queue::generation() {
+            vk::log(&format!(
+                "[gpui_ohos] dropped input {} from generation {}",
+                envelope.sequence, envelope.generation
+            ));
+            continue;
+        }
+        match envelope.input {
+            input_queue::Input::Key {
+                window_id,
+                down,
+                code,
+                modifiers,
+                text_fallback,
+                typed,
+            } => {
+                let Some((key, character)) = ohos_key(code) else {
+                    vk::log(&format!("[gpui_ohos] unmapped key code={code}"));
+                    continue;
+                };
+                // 事件带着字符时以它为准：映射表存的是无修饰状态下的字符，Shift 会把
+                // 数字变成括号一类的符号。
+                let key_char = typed
+                    .or(character)
+                    .filter(|_| !modifiers.control && !modifiers.alt && !modifiers.platform)
+                    .map(|character| character.to_string());
+                let keystroke = crate::Keystroke {
+                    modifiers,
+                    key,
+                    key_char,
+                };
+                vk::log(&format!(
+                    "[gpui_ohos] dispatch {} {}",
+                    if down { "down" } else { "up" },
+                    keystroke
+                ));
+                platform.dispatch_key(&window_id, down, keystroke, text_fallback);
+            }
+            input_queue::Input::Text { window_id, text } => {
+                platform.dispatch_text(&window_id, &text);
+            }
+            input_queue::Input::Modifiers { window_id } => {
+                platform.dispatch_modifiers(&window_id, modifiers());
+            }
+            input_queue::Input::Ime { command } => {
+                platform.handle_ime(command);
+            }
+            input_queue::Input::ImeFor {
+                window_id,
+                command,
+            } => {
+                platform.handle_ime_for(&window_id, command);
+            }
+        }
+    }
+}
 
 /// 当前的修饰键状态。
 pub(crate) fn modifiers() -> crate::Modifiers {
-    let bits = MODIFIERS.load(Ordering::SeqCst);
-    crate::Modifiers {
-        control: bits & MODIFIER_CONTROL != 0,
-        alt: bits & MODIFIER_ALT != 0,
-        shift: bits & MODIFIER_SHIFT != 0,
-        platform: bits & MODIFIER_PLATFORM != 0,
-        // 这个平台没有把功能键当成修饰键上报。
-        function: false,
-    }
+    key_router::modifiers()
 }
 
-/// 丢掉累积的修饰键状态。
+/// 焦点离开时丢掉累积的修饰键与被截走的键。
+pub(crate) fn forget_modifiers() {
+    key_router::forget();
+}
+
+/// 第一次分发。返回值表示这次事件是否被应用截走。
 ///
-/// 焦点离开之后，按下的修饰键不会再有抬起事件送达，状态卡在按下会让此后的输入
-/// 全部被当成快捷键，所以焦点丢失时要复位。
-fn forget_modifiers() {
-    CAPTURED.with(|captured| captured.borrow_mut().clear());
-    if MODIFIERS.swap(0, Ordering::SeqCst) != 0 {
-        vk::log("[gpui_ohos] modifiers reset after focus loss");
-    }
+/// 归属判定全在 `key_router` 里，这里只把决定转成那个模块的两种入口。
+pub fn key_pre_ime(id: &str, action: i32, code: i32, unicode: i32) -> bool {
+    key_router::pre_ime(id, action, code, unicode, current_generation())
 }
 
-fn is_modifier_key(code: i32) -> bool {
-    matches!(code, 2072 | 2073 | 2047 | 2048 | 2045 | 2046 | 2076 | 2077)
-}
-
-thread_local! {
-    /// Keys whose press the editor took, so their release goes to the editor too.
-    ///
-    /// Only this thread produces key events, and a press that never gets its
-    /// release (a window that loses focus mid-press) is dropped by
-    /// `forget_modifiers`.
-    static CAPTURED: std::cell::RefCell<std::collections::HashSet<i32>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
-}
-
-/// Keys that act on their own without typing anything: navigation, editing and
-/// the function keys.
+/// 第三次分发。收到的键直接交给 GPUI。
 ///
-/// These are the keys the input method wants while a word is being composed -
-/// arrows pick a candidate, backspace edits the pinyin, enter commits - and the
-/// ones the editor wants the rest of the time.
-fn is_command_key(code: i32) -> bool {
-    matches!(
-        code,
-        2012..=2015           // arrows
-            | 2049            // tab
-            | 2054            // enter
-            | 2055            // backspace
-            | 2068..=2071     // page up, page down, escape, delete
-            | 2081..=2083     // home, end, insert
-            | 2090..=2101     // function keys
-    )
-}
-
-fn update_modifiers(code: i32, down: bool) -> crate::Modifiers {
-    let bit = match code {
-        2072 | 2073 => MODIFIER_CONTROL,
-        2047 | 2048 => MODIFIER_SHIFT,
-        2045 | 2046 => MODIFIER_ALT,
-        2076 | 2077 => MODIFIER_PLATFORM,
-        _ => return modifiers(),
-    };
-    if down {
-        MODIFIERS.fetch_or(bit, Ordering::SeqCst);
-    } else {
-        MODIFIERS.fetch_and(!bit, Ordering::SeqCst);
-    }
-    modifiers()
-}
-
-/// Pre-IME key event: the first of the three dispatches the platform makes.
-///
-/// A key consumed here never reaches the input method or the callback after it.
-/// Three kinds of key are settled right here:
-///
-/// - modifiers, which are forwarded as state changes and not consumed, because
-///   the input method recognises its own switching combinations by seeing them
-///   go down;
-/// - anything held with control, alt or meta, which is a shortcut and outranks
-///   a word is being composed;
-/// - every other key is left to the input method.
-///
-/// Command keys belong to that last group, and it is deliberate: whether the
-/// editor or the input method should act on an arrow or a backspace depends on
-/// whether a word is being composed, and nothing observable says so. What is
-/// observable is the outcome - a key the input method took does not come back,
-/// one it left comes back through `key_event` - so the decision is made there
-/// instead of being guessed here.
-pub fn key_pre_ime(id: &str, action: i32, code: i32, _unicode: i32) -> bool {
-    let down = action == 0;
-    let modifiers = update_modifiers(code, down);
-    if is_modifier_key(code) {
-        dispatch_modifiers(id, modifiers);
-        return false;
-    }
-    // A shortcut takes the whole press, release included: the editor acts on the
-    // press, and letting the release through would hand the input method half a
-    // key cycle it never saw the start of.
-    if CAPTURED.with(|captured| captured.borrow().contains(&code)) {
-        if !down {
-            CAPTURED.with(|captured| captured.borrow_mut().remove(&code));
-            dispatch_key(id, false, code, modifiers);
-        } else {
-            dispatch_key(id, true, code, modifiers);
-        }
-        return true;
-    }
-    if down && (modifiers.control || modifiers.alt || modifiers.platform) {
-        CAPTURED.with(|captured| captured.borrow_mut().insert(code));
-        dispatch_key(id, true, code, modifiers);
-        return true;
-    }
-    // Everything else - text and the editing keys alike - goes to the input
-    // method first. What it does not take comes back through `key_event`.
-    false
-}
-
-/// Post-IME key event: the keys the input method did not take.
-///
-/// The input method has had its turn, so whatever arrives here is the editor's.
-/// A key that types something is text and enters through the input handler; a
-/// command key is a keystroke the editor acts on.
-pub fn key_event(id: &str, action: i32, code: i32, unicode: i32) {
-    let down = action == 0;
-    let modifiers = update_modifiers(code, down);
-    vk::log(&format!(
-        "[gpui_ohos] postime code={code} action={action} unicode={unicode} command={}",
-        is_command_key(code),
-    ));
-    if is_command_key(code) {
-        // Both halves of a command key go to the editor. A release on its own
-        // would be one the input method took, and the editor never saw its
-        // press, so acting on it would fire a command the user gave to the
-        // input method instead.
-        dispatch_key(id, down, code, modifiers);
-        return;
-    }
-    if !down {
-        return;
-    }
-    if let Some(text) = typed_text(code, unicode, modifiers) {
-        dispatch_text(id, &text);
-    }
-}
-
-/// The character a key types, for the keys that type anything at all.
-///
-/// Shift shapes the character; the modifiers that turn a keystroke into a command do not.
-fn typed_text(code: i32, unicode: i32, modifiers: crate::Modifiers) -> Option<String> {
-    if modifiers.control || modifiers.alt || modifiers.platform {
-        return None;
-    }
-    let character = u32::try_from(unicode)
-        .ok()
-        .filter(|value| *value > 0)
-        .and_then(char::from_u32)
-        .or_else(|| ohos_key(code).and_then(|(_, character)| character))?;
-    // Enter, tab and escape carry a Unicode value on this platform and stay on the key path,
-    // where the bindings that act on them live.
-    if character.is_control() {
-        return None;
-    }
-    Some(if modifiers.shift {
-        character.to_uppercase().to_string()
-    } else {
-        character.to_string()
-    })
-}
-
-/// Hand text to the focused input handler of the surface's window.
-fn dispatch_text(id: &str, text: &str) {
-    let id = id.to_string();
-    let text = text.to_string();
-    post(move |platform| platform.dispatch_text(&id, &text));
-}
-
-/// Forward a modifier-state change to the surface's window.
-///
-/// The host calls this from the ArkUI thread while the application lives on the
-/// platform thread, so - like every other entry point - it is queued for that
-/// thread instead of being applied here. Doing it here reached a thread local
-/// that only the platform thread ever sets, so the change went nowhere.
-fn dispatch_modifiers(id: &str, modifiers: crate::Modifiers) {
-    let id = id.to_string();
-    post(move |platform| platform.dispatch_modifiers(&id, modifiers));
-}
-
-fn dispatch_key(id: &str, down: bool, code: i32, modifiers: crate::Modifiers) {
-    let Some((key, character)) = ohos_key(code) else {
-        vk::log(&format!("[gpui_ohos] unmapped key code={code}"));
-        return;
-    };
-    let key_char = character
-        .filter(|_| !modifiers.control && !modifiers.platform)
-        .map(|character| character.to_string());
-    let keystroke = crate::Keystroke {
-        modifiers,
-        key,
-        key_char,
-    };
-    vk::log(&format!(
-        "[gpui_ohos] key {} {}",
-        if down { "down" } else { "up" },
-        keystroke
-    ));
-    let id = id.to_string();
-    post(move |platform| platform.dispatch_key(&id, down, keystroke));
+/// 不区分命令键与字符键：交给上游之后，它自己完成「先匹配绑定、再插入文本」的顺序。
+/// 这里额外按文本插入会与那条路径重复。
+pub fn key_event(id: &str, action: i32, code: i32, _unicode: i32) {
+    key_router::post_ime(id, action, code, current_generation());
 }
 
 /// Map an OHOS key code to a GPUI key name and the character it types.
 fn ohos_key(code: i32) -> Option<(String, Option<char>)> {
     Some(match code {
+        2103..=2112 => {
+            let ch = (b'0' + (code - 2103) as u8) as char;
+            (ch.to_string(), Some(ch))
+        }
         2000..=2009 => {
             let ch = (b'0' + (code - 2000) as u8) as char;
             (ch.to_string(), Some(ch))
@@ -1275,6 +1174,8 @@ fn ohos_key(code: i32) -> Option<(String, Option<char>)> {
         2049 => ("tab".to_string(), None),
         2050 => ("space".to_string(), Some(' ')),
         2054 => ("enter".to_string(), None),
+        // 小键盘回车是另一个键码，没有它按小键盘回车什么也不会发生。
+        2119 => ("enter".to_string(), None),
         2055 => ("backspace".to_string(), None),
         2056 => ("\u{60}".to_string(), Some('\u{60}')),
         2057 => ("-".to_string(), Some('-')),

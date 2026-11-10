@@ -481,7 +481,10 @@ fn report_display_refresh_rate() {
         log::warn(log::Component::Surface, "refresh rate unavailable");
         return;
     };
-    log::info(log::Component::Surface, &format!("default refresh rate={rate} Hz"));
+    log::info(
+        log::Component::Surface,
+        &format!("default refresh rate={rate} Hz"),
+    );
 }
 
 /// 按 holder 找回它那条记录，让调用方在锁内改。闭包只碰这个上下文自己的字段，外加
@@ -591,7 +594,10 @@ unsafe extern "C" fn on_changed(holder: *mut ndk::OH_ArkUI_SurfaceHolder, width:
                     backend::rust_log,
                 )
             };
-            log::info(log::Component::Backend, &format!("ohos_gpui_app_main returned {rc}"));
+            log::info(
+                log::Component::Backend,
+                &format!("ohos_gpui_app_main returned {rc}"),
+            );
         }
         Change::Created(name, window) => {
             log::info(
@@ -643,7 +649,10 @@ pub fn create(env: *mut c_void, node_content: *mut c_void, id: &CStr) {
     if id.to_bytes().is_empty() {
         // 每个 surface 都由拥有它的窗口命名。没有名字的那个会拿走队列里随便一个 id，
         // 一个窗口因此画进了另一个窗口的 surface。
-        log::error(log::Component::Surface, "createSurface called without an id");
+        log::error(
+            log::Component::Surface,
+            "createSurface called without an id",
+        );
         return;
     }
     // 名字要交给 ArkUI 与后端，两处都收 C 字符串；这份副本由上下文自己持有。

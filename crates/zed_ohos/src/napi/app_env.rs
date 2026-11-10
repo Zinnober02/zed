@@ -85,7 +85,10 @@ fn activate_home_grant(root: &CStr) {
         }
     };
     if bytes.is_empty() {
-        log::warn(log::Component::Env, "the home grant record is empty; not activating");
+        log::warn(
+            log::Component::Env,
+            "the home grant record is empty; not activating",
+        );
         return;
     }
     // 记录比缓冲区长说明到手的只是前半段：拿它去激活，要么给一个不存在的路径上了授权，
@@ -132,7 +135,10 @@ fn activate_home_grant(root: &CStr) {
 /// HOME 由后端决定：它知道用户的家目录在哪里，而应用的数据留在这个沙箱里。这里拿到的
 /// 路径只是沙箱根目录，把它写进 HOME 会让用户装在自己家目录下的东西对每个子进程都不可见。
 pub fn set_root_dir(path: &CStr) {
-    log::info(log::Component::Env, &format!("setRootDir {}", path.to_string_lossy()));
+    log::info(
+        log::Component::Env,
+        &format!("setRootDir {}", path.to_string_lossy()),
+    );
     backend::ohos_gpui_set_root_dir(path.as_ptr());
     // 这台设备自带的 git 不读家目录的配置文件，但认环境里给的配置，而编辑器派生的每个
     // 子进程都会继承它。没有这一条，git 会拒绝碰任何属于用户的仓库——也就是编辑器打开的
@@ -186,7 +192,10 @@ pub fn home_exec_usable() -> bool {
         }
     }
     if child < 0 {
-        log::warn(log::Component::Env, "cannot start a probe process; exec unusable");
+        log::warn(
+            log::Component::Env,
+            "cannot start a probe process; exec unusable",
+        );
         return false;
     }
     let mut usable = false;

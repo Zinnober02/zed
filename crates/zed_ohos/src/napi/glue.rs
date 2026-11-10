@@ -286,7 +286,10 @@ pub unsafe extern "C" fn dispatch(env: Env, info: CallbackInfo) -> ValueRaw {
             value
         }
         Err(message) => {
-            log::warn(log::Component::Glue, &format!("{} threw: {message}", export.name));
+            log::warn(
+                log::Component::Glue,
+                &format!("{} threw: {message}", export.name),
+            );
             throw_error(env, message)
         }
     }

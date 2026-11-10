@@ -151,7 +151,10 @@ pub fn ensure_started() {
         return;
     }
     let Some(vsync) = Vsync::create() else {
-        log::error(log::Component::Frame, "no vsync source; the frame loop cannot start");
+        log::error(
+            log::Component::Frame,
+            "no vsync source; the frame loop cannot start",
+        );
         return;
     };
     vsync.report_period("created");
@@ -167,7 +170,10 @@ pub fn ensure_started() {
         );
         vsync.report_period("after-range");
     } else {
-        log::warn(log::Component::Frame, "SetExpectedFrameRateRange unavailable");
+        log::warn(
+            log::Component::Frame,
+            "SetExpectedFrameRateRange unavailable",
+        );
     }
     vsync.request_frame();
     state.vsync = Some(vsync);

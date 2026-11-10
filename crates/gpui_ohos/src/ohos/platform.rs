@@ -817,6 +817,10 @@ impl OhosPlatform {
             self.deliver_restore_folder();
         }
         self.expire_pending_picks();
+        // Input runs before the frame work: it arrives from other threads and the
+        // user is waiting on it, while everything below is what this thread does
+        // on its own schedule.
+        super::run_queued_input(self);
         let mut receiver = self.main_receiver.clone();
         while let Ok(Some(runnable)) = receiver.try_pop() {
             runnable.run();
@@ -874,6 +878,13 @@ impl OhosPlatform {
         let Some((id, active)) = self.pending_focus.borrow_mut().take() else {
             return;
         };
+        // A focus change starts a new input generation: anything still queued from
+        // the window that just lost focus is dropped instead of landing on the one
+        // that took it over.
+        let generation = super::input_queue::next_generation();
+        super::log_line(&format!(
+            "[gpui_ohos] input generation {generation} for {id}"
+        ));
         if active && !id.is_empty() {
             for window in self.windows() {
                 window.set_active(window.id() == id);
@@ -996,7 +1007,7 @@ impl OhosPlatform {
     /// Text around the caret, where that text starts, the caret and the absolute
     /// caret rect (physical pixels) of the focused editor, for IME context
     /// notifications.
-    pub(crate) fn ime_context(&self) -> Option<(Arc<String>, usize, usize, (f64, f64, f64, f64))> {
+    pub(crate) fn ime_context(&self) -> Option<super::ImeContext> {
         let rects = self.window_rect.borrow();
         let scale = super::window::SCALE as f64;
         // The focused window first: with several windows open, the first one with
@@ -1008,7 +1019,8 @@ impl OhosPlatform {
             .filter(|window| window.is_active())
             .chain(windows.iter().filter(|window| !window.is_active()));
         for window in ordered {
-            if let Some((text, start, caret, cursor)) = window.ime_context() {
+            if let Some(around) = window.ime_context() {
+                let cursor = around.cursor;
                 // This window's own origin, not whichever window reported last.
                 let (rect_x, rect_y, _, _) = rects
                     .get(window.id())
@@ -1018,7 +1030,13 @@ impl OhosPlatform {
                 let top = rect_y as f64 + cursor.origin.y.as_f32() as f64 * scale;
                 let width = cursor.size.width.as_f32() as f64 * scale;
                 let height = cursor.size.height.as_f32() as f64 * scale;
-                return Some((text, start, caret, (left, top, width, height)));
+                return Some(super::ImeContext {
+                    left: around.left,
+                    right: around.right,
+                    cursor_index: around.cursor_index,
+                    anchor_index: around.anchor_index,
+                    cursor: (left, top, width, height),
+                });
             }
         }
         None
@@ -1031,6 +1049,16 @@ impl OhosPlatform {
     /// in another window's field went into the main window instead, and the field
     /// the user was looking at stayed empty. The window the user is typing into is
     /// the active one.
+    /// 把一条输入法指令交给指定的窗口。
+    ///
+    /// 会话结束时对旧窗口的补交走这条路：那时焦点已经移走，按当前焦点去找窗口会把
+    /// 文字插进用户刚切过去的那个。
+    pub(crate) fn handle_ime_for(&self, id: &str, command: super::inputmethod::ImeCommand) {
+        for window in self.route_targets(id) {
+            window.handle_ime(&command);
+        }
+    }
+
     pub(crate) fn handle_ime(&self, command: super::inputmethod::ImeCommand) {
         let windows = self.windows();
         let active = windows.iter().find(|window| window.is_active());
@@ -1070,20 +1098,41 @@ impl OhosPlatform {
         }
     }
 
-    /// Forward a key press or release to the surface's window.
-    pub(crate) fn dispatch_key(&self, id: &str, down: bool, keystroke: crate::Keystroke) {
+    /// 把一次按下或抬起交给窗口；按键没有被消费时按需补投它的字符。
+    ///
+    /// 文本补投只在同时满足这些条件时发生：是按下、带了字符、没有命令修饰键、调用方
+    /// 打开了这一项，以及这次分派确实没有人消费。最后一条来自 GPUI 的返回值——绑定、
+    /// 多键前缀、监听器只要要了它，顺序就停在它们那里，不插字。
+    pub(crate) fn dispatch_key(
+        &self,
+        id: &str,
+        down: bool,
+        keystroke: crate::Keystroke,
+        text_fallback: bool,
+    ) {
         for window in self.route_targets(id) {
-            if down {
-                window.dispatch_input(PlatformInput::KeyDown(crate::KeyDownEvent {
-                    keystroke: keystroke.clone(),
-                    is_held: false,
-                    prefer_character_input: false,
-                }));
-            } else {
+            if !down {
                 window.dispatch_input(PlatformInput::KeyUp(crate::KeyUpEvent {
                     keystroke: keystroke.clone(),
                 }));
+                continue;
             }
+            let result = window.dispatch_input(PlatformInput::KeyDown(crate::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }));
+            if !text_fallback || !result.propagate {
+                continue;
+            }
+            let Some(text) = keystroke
+                .key_char
+                .as_deref()
+                .filter(|text| !text.chars().all(char::is_control))
+            else {
+                continue;
+            };
+            window.dispatch_text(text);
         }
     }
 

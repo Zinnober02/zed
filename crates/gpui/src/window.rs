@@ -2147,7 +2147,7 @@ impl Window {
             && has_text_input_focus
             && !self.virtual_keyboard_dismissed_by_user;
         self.platform_window
-            .set_virtual_keyboard_visible(should_show);
+            .set_virtual_keyboard_visible(should_show, self.focus_generation);
     }
 
     #[cfg(target_env = "ohos")]
@@ -2155,7 +2155,7 @@ impl Window {
         let should_show =
             self.active.get() && self.focus.is_some() && !self.virtual_keyboard_dismissed_by_user;
         self.platform_window
-            .set_virtual_keyboard_visible(should_show);
+            .set_virtual_keyboard_visible(should_show, self.focus_generation);
     }
 
     /// Blur the window and don't allow anything in it to be focused again.

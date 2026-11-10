@@ -144,8 +144,6 @@ unsafe extern "C" {
     pub fn napi_throw_type_error(env: Env, code: *const c_char, message: *const c_char) -> c_int;
 }
 
-
-
 /// 就地终止进程。只有 fatal::stop 该调它：其余失败都还能继续。
 pub fn abort_now() -> ! {
     std::process::abort()
