@@ -509,30 +509,14 @@ impl WindowShared {
         let mut keys_to_dispatch: Option<(Key, usize)> = None;
         match command {
             ImeCommand::Commit(text) => insert_text(handler, text),
-            ImeCommand::Backspace(count) => {
-                let range = handler.selected_text_range(true).map(|selection| {
-                    let end = selection.range.end;
-                    end.saturating_sub(*count)..end
-                });
-                match range {
-                    Some(range) if !range.is_empty() => {
-                        handler.replace_text_in_range(Some(range), "");
-                    }
-                    _ => keys_to_dispatch = Some((Key::BACKSPACE, (*count).max(1))),
-                }
-            }
-            ImeCommand::DeleteForward(count) => {
-                let range = handler.selected_text_range(true).map(|selection| {
-                    let start = selection.range.end;
-                    start..start + *count
-                });
-                match range {
-                    Some(range) if !range.is_empty() => {
-                        handler.replace_text_in_range(Some(range), "");
-                    }
-                    _ => keys_to_dispatch = Some((Key::DELETE, (*count).max(1))),
-                }
-            }
+            ImeCommand::Backspace(count) => match deletion_range(handler, *count, true) {
+                Some(range) => handler.replace_text_in_range(Some(range), ""),
+                None => keys_to_dispatch = Some((Key::BACKSPACE, (*count).max(1))),
+            },
+            ImeCommand::DeleteForward(count) => match deletion_range(handler, *count, false) {
+                Some(range) => handler.replace_text_in_range(Some(range), ""),
+                None => keys_to_dispatch = Some((Key::DELETE, (*count).max(1))),
+            },
             ImeCommand::Preview { text, start, end } => {
                 // start/end are UTF-16 offsets; -1/-1 means "the whole preview".
                 let range = if *start < 0 || *end < 0 {
@@ -1750,6 +1734,35 @@ impl Key {
         name: "enter",
         text: Some('\u{d}'),
     };
+}
+
+/// 一次删除要覆盖的范围。
+///
+/// 有选中内容时删整个选区，与键盘上那个键的行为一致：选中之后删除，删的是选中的东西，
+/// 不是光标前那几个字符。没有选中时按方向数 `count` 个字符，`reversed` 说明光标在
+/// 哪一头，退格往前、删除往后。
+///
+/// 范围为空说明没有可删的东西——输入处理器不保存文本时（终端就是）会报一个空选区，
+/// 那种情况交给按键路径，由视图自己决定。
+fn deletion_range(
+    handler: &mut PlatformInputHandler,
+    count: usize,
+    backwards: bool,
+) -> Option<std::ops::Range<usize>> {
+    let selection = handler.selected_text_range(true)?;
+    if !selection.range.is_empty() {
+        return Some(selection.range);
+    }
+    let caret = if selection.reversed {
+        selection.range.start
+    } else {
+        selection.range.end
+    };
+    Some(if backwards {
+        caret.saturating_sub(count)..caret
+    } else {
+        caret..caret + count
+    })
 }
 
 fn insert_text(handler: &mut PlatformInputHandler, text: &str) {
