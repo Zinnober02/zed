@@ -568,8 +568,9 @@ impl LanguageServer {
             .map(|stderr| {
                 let io_handlers = io_handlers.clone();
                 let stderr_captures = stderr_capture.clone();
+                let logged_name = server_name.clone();
                 cx.background_spawn(async move {
-                    Self::handle_stderr(stderr, io_handlers, stderr_captures)
+                    Self::handle_stderr(stderr, logged_name.as_ref(), io_handlers, stderr_captures)
                         .log_err()
                         .await
                 })
@@ -706,6 +707,7 @@ impl LanguageServer {
 
     async fn handle_stderr<Stderr>(
         stderr: Stderr,
+        server_name: &str,
         io_handlers: Arc<Mutex<HashMap<i32, IoHandler>>>,
         stderr_capture: Arc<Mutex<Option<String>>>,
     ) -> anyhow::Result<()>
@@ -720,11 +722,16 @@ impl LanguageServer {
 
             let bytes_read = stderr.read_until(b'\n', &mut buffer).await?;
             if bytes_read == 0 {
+                // stderr 读到结尾说明这个进程已经没了。语言服务自己在退出前写下的原因
+                // 已经按行记在上面，这条只标出它到此为止。
+                log::info!("language server stderr closed: {server_name}");
                 return Ok(());
             }
 
             if let Ok(message) = std::str::from_utf8(&buffer) {
-                log::trace!("incoming stderr message:{message}");
+                // 到 info 而不是 trace：语言服务起不来时，它自己写下的原因通常只在这条
+                // 流里，而默认日志级别把 trace 丢掉了，现场就只剩一个退出码。
+                log::info!("language server stderr: {}", message.trim_end());
                 for handler in io_handlers.lock().values_mut() {
                     handler(IoKind::StdErr, message);
                 }
