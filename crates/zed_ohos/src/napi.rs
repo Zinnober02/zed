@@ -9,6 +9,7 @@
 mod app_env;
 mod arkui;
 mod backend;
+mod drag;
 mod exports;
 mod fatal;
 mod ffi;

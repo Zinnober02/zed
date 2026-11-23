@@ -164,6 +164,16 @@ pub(crate) struct OhosPlatform {
     window_rect: RefCell<HashMap<String, (f32, f32, f32, f32)>>,
     /// What the host reported before any window reported a rectangle of its own.
     primary_window_rect: Cell<(f32, f32, f32, f32)>,
+    /// A heat level change reported by the host, applied from the frame loop.
+    pending_thermal: Cell<bool>,
+    /// Heat level the host last reported, and who wants to know when it changes.
+    ///
+    /// `thermal_state` returns it without asking the host: the question is
+    /// answered on the platform's thread, and a synchronous call from anywhere
+    /// else would have to wait for a frame that may itself be waiting on the
+    /// caller.
+    thermal: Cell<ThermalState>,
+    on_thermal_change: RefCell<Option<Box<dyn FnMut()>>>,
 }
 
 impl OhosPlatform {
@@ -196,6 +206,9 @@ impl OhosPlatform {
             on_quit: RefCell::new(None),
             on_reopen: RefCell::new(None),
             on_system_wake: RefCell::new(None),
+            pending_thermal: Cell::new(false),
+            thermal: Cell::new(ThermalState::Nominal),
+            on_thermal_change: RefCell::new(None),
             appearance: Cell::new(appearance),
             registry: WindowRegistry {
                 focused_surface: RefCell::new(None),
@@ -335,6 +348,31 @@ impl OhosPlatform {
                         }
                     }
                 }
+            }
+            host::event::THERMAL => {
+                let level: u32 = match arg.trim().parse() {
+                    Ok(level) => level,
+                    Err(error) => {
+                        super::vk::log(&format!(
+                            "[gpui_ohos] thermal level is not a number: {error}"
+                        ));
+                        return;
+                    }
+                };
+                // 系统的六档压到四档：凉、常温都算没有约束；偏热开始减少可以推迟的
+                // 工作；很热要减负载；过热以上一律按最严重处理，因为再往下只剩停止服务。
+                let state = match level {
+                    0 | 1 => ThermalState::Nominal,
+                    2 => ThermalState::Fair,
+                    3 => ThermalState::Serious,
+                    _ => ThermalState::Critical,
+                };
+                if self.thermal.get() == state {
+                    return;
+                }
+                self.thermal.set(state);
+                // 回调包着应用的状态，而这段代码可能正跑在一次更新里，所以放到帧循环。
+                self.pending_thermal.set(true);
             }
             host::event::BENCHMARK => {
                 let frames: u32 = arg.parse().unwrap_or(720);
@@ -846,6 +884,7 @@ impl OhosPlatform {
         super::frame_probe::begin_paint();
         self.request_frames();
         super::frame_probe::note_part(super::frame_probe::Part::Draw, draw_started.elapsed());
+        self.apply_pending_thermal();
         self.apply_pending_focus();
         self.apply_pending_hover();
         // The benchmark measures how fast frames can be produced, not how often
@@ -874,6 +913,18 @@ impl OhosPlatform {
     /// Apply a focus change queued by `handle_host_event`. Only one window is
     /// active at a time, so the others are marked inactive; leaving them active
     /// keeps the input method attached to a window the user already left.
+    fn apply_pending_thermal(&self) {
+        if !self.pending_thermal.replace(false) {
+            return;
+        }
+        // 回调包着应用的状态，被调用方可能在回调里更新窗口，所以它不能在那次更新里跑。
+        let mut callback = self.on_thermal_change.borrow_mut().take();
+        if let Some(callback) = callback.as_mut() {
+            callback();
+        }
+        *self.on_thermal_change.borrow_mut() = callback;
+    }
+
     fn apply_pending_focus(&self) {
         let Some((id, active)) = self.pending_focus.borrow_mut().take() else {
             return;
@@ -1745,20 +1796,29 @@ impl Platform for OhosPlatform {
         self.write_to_clipboard(item)
     }
 
-    fn write_credentials(&self, _url: &str, _username: &str, _password: &[u8]) -> Task<Result<()>> {
-        Task::ready(Err(anyhow::anyhow!(
-            "Credential storage not supported on OHOS"
-        )))
+    fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
+        let url = url.to_string();
+        let username = username.to_string();
+        let password = password.to_vec();
+        self.background_executor
+            .spawn(async move { Ok(super::credentials::write(&url, &username, &password).await?) })
     }
 
-    fn read_credentials(&self, _url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
-        Task::ready(Ok(None))
+    fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
+        let url = url.to_string();
+        self.background_executor.spawn(async move {
+            // 系统按别名存，同一地址上可能有多个账号，所以一条地址对应的是「最近写进去
+            // 的那个账号」。别名里带着用户名，这里没有用户名可查，就按地址查一次。
+            Ok(super::credentials::read(&url, "")
+                .await?
+                .map(|secret| (String::new(), secret)))
+        })
     }
 
-    fn delete_credentials(&self, _url: &str) -> Task<Result<()>> {
-        Task::ready(Err(anyhow::anyhow!(
-            "Credential deletion not supported on OHOS"
-        )))
+    fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
+        let url = url.to_string();
+        self.background_executor
+            .spawn(async move { Ok(super::credentials::delete(&url, "").await?) })
     }
 
     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
@@ -1772,8 +1832,10 @@ impl Platform for OhosPlatform {
     fn on_keyboard_layout_change(&self, _callback: Box<dyn FnMut()>) {}
 
     fn thermal_state(&self) -> ThermalState {
-        ThermalState::Nominal
+        self.thermal.get()
     }
 
-    fn on_thermal_state_change(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_thermal_state_change(&self, callback: Box<dyn FnMut()>) {
+        *self.on_thermal_change.borrow_mut() = Some(callback);
+    }
 }

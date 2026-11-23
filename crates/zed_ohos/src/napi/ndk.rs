@@ -754,3 +754,97 @@ unsafe extern "C" {
         range: OH_NativeXComponent_ExpectedRateRange,
     ) -> ::std::os::raw::c_int;
 }
+
+// 拖拽：发起一侧的 DragAction 与承载数据的 UDMF。接收一侧的事件在 native_node 里，
+// 而发起要另外建一个 DragAction，两者不共用类型。
+//
+// 用 `bindgen wrap_drag.h --allowlist-function 'OH_ArkUI_(CreateDragActionWithNode|
+// DragAction_SetData|DragAction_SetPointerId|DragAction_SetTouchPointX|
+// DragAction_SetTouchPointY|DragAction_Dispose|StartDrag)' --allowlist-function
+// 'OH_UdmfData_(Create|Destroy|AddRecord)' --allowlist-function
+// 'OH_UdmfRecord_(Create|Destroy|AddFileUri)' --allowlist-function
+// 'OH_UdsFileUri_(Create|Destroy|SetFileUri)' --allowlist-type
+// 'ArkUI_DragAction|OH_UdmfData|OH_UdmfRecord|OH_UdsFileUri' --blocklist-type
+// 'ArkUI_Node|ArkUI_NodeHandle|ArkUI_Context|ArkUI_ContextHandle|OH_PixelmapNative'
+// --no-layout-tests -- -I<sysroot>/usr/include --target=aarch64-linux-ohos` 生成。
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct OH_UdsFileUri {
+    _unused: [u8; 0],
+}
+unsafe extern "C" {
+    pub fn OH_UdsFileUri_Create() -> *mut OH_UdsFileUri;
+}
+unsafe extern "C" {
+    pub fn OH_UdsFileUri_Destroy(pThis: *mut OH_UdsFileUri);
+}
+unsafe extern "C" {
+    pub fn OH_UdsFileUri_SetFileUri(
+        pThis: *mut OH_UdsFileUri,
+        fileUri: *const ::std::os::raw::c_char,
+    ) -> ::std::os::raw::c_int;
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct OH_UdmfData {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct OH_UdmfRecord {
+    _unused: [u8; 0],
+}
+unsafe extern "C" {
+    pub fn OH_UdmfData_Create() -> *mut OH_UdmfData;
+}
+unsafe extern "C" {
+    pub fn OH_UdmfData_Destroy(pThis: *mut OH_UdmfData);
+}
+unsafe extern "C" {
+    pub fn OH_UdmfData_AddRecord(
+        pThis: *mut OH_UdmfData,
+        record: *mut OH_UdmfRecord,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    pub fn OH_UdmfRecord_Create() -> *mut OH_UdmfRecord;
+}
+unsafe extern "C" {
+    pub fn OH_UdmfRecord_Destroy(pThis: *mut OH_UdmfRecord);
+}
+unsafe extern "C" {
+    pub fn OH_UdmfRecord_AddFileUri(
+        pThis: *mut OH_UdmfRecord,
+        fileUri: *mut OH_UdsFileUri,
+    ) -> ::std::os::raw::c_int;
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct ArkUI_DragAction {
+    _unused: [u8; 0],
+}
+unsafe extern "C" {
+    pub fn OH_ArkUI_CreateDragActionWithNode(node: ArkUI_NodeHandle) -> *mut ArkUI_DragAction;
+}
+unsafe extern "C" {
+    pub fn OH_ArkUI_DragAction_Dispose(dragAction: *mut ArkUI_DragAction);
+}
+unsafe extern "C" {
+    pub fn OH_ArkUI_DragAction_SetPointerId(dragAction: *mut ArkUI_DragAction, pointer: i32)
+    -> i32;
+}
+unsafe extern "C" {
+    pub fn OH_ArkUI_DragAction_SetTouchPointX(dragAction: *mut ArkUI_DragAction, x: f32) -> i32;
+}
+unsafe extern "C" {
+    pub fn OH_ArkUI_DragAction_SetTouchPointY(dragAction: *mut ArkUI_DragAction, y: f32) -> i32;
+}
+unsafe extern "C" {
+    pub fn OH_ArkUI_DragAction_SetData(
+        dragAction: *mut ArkUI_DragAction,
+        data: *mut OH_UdmfData,
+    ) -> i32;
+}
+unsafe extern "C" {
+    pub fn OH_ArkUI_StartDrag(dragAction: *mut ArkUI_DragAction) -> i32;
+}

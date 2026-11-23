@@ -400,6 +400,14 @@ pub fn known(candidate: *mut c_void) -> *mut SurfaceContext {
     }
 }
 
+/// 这个窗口的 ArkUI 节点，发起拖拽要用它。没有这个窗口时是空指针。
+pub fn node_of(id: &CStr) -> ndk::ArkUI_NodeHandle {
+    registry()
+        .entries
+        .get(id.to_bytes())
+        .map_or(std::ptr::null_mut(), |entry| entry.context.node)
+}
+
 pub fn resized(id: &CStr, width: u32, height: u32) {
     let bytes = id.to_bytes();
     if !bytes.is_empty() && width > 0 && height > 0 {

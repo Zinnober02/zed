@@ -1,5 +1,6 @@
 mod atlas;
 mod clipboard;
+mod credentials;
 mod dispatcher;
 mod display;
 mod frame_probe;
@@ -985,6 +986,32 @@ pub fn pointer_up(id: &str, x: f32, y: f32, button: u32) {
             window.pointer_up(button, crate::point(logical(x), logical(y)));
         }
     });
+}
+
+/// 一次拖出窗口的文件，连同起点，写成宿主侧发起拖拽要的那份载荷。
+///
+/// 起点是相对窗口的，系统的拖拽预览从这里长出来，与指针当前所在处一致。
+pub(crate) fn drag_payload(
+    payload: &crate::ExternalDragPayload,
+    point: crate::Point<crate::Pixels>,
+) -> String {
+    let crate::ExternalDragPayload::Files(paths) = payload;
+    let entries: Vec<serde_json::Value> = paths
+        .entries()
+        .iter()
+        .map(|(path, is_dir)| {
+            serde_json::json!({
+                "path": path.to_string_lossy(),
+                "is_dir": is_dir,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "entries": entries,
+        "x": f32::from(point.x),
+        "y": f32::from(point.y),
+    })
+    .to_string()
 }
 
 pub fn pointer_move(id: &str, x: f32, y: f32) {

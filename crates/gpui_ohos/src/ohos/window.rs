@@ -1186,6 +1186,21 @@ impl PlatformWindow for OhosWindow {
     fn start_window_move(&self) {
         host::window_op_for(self.shared.id(), host::op::START_MOVE, "");
     }
+
+    fn can_start_external_drag(&self) -> bool {
+        true
+    }
+
+    fn start_external_drag(&self, payload: &crate::ExternalDragPayload) -> bool {
+        // 系统接管拖拽，预览从按下时的位置长出来，所以起点与它一致。
+        let point = self.shared.pointer_position.get();
+        host::window_op_for(
+            self.shared.id(),
+            host::op::START_DRAG,
+            &super::drag_payload(payload, point),
+        );
+        true
+    }
 }
 
 /// Push one rectangle as two triangles.

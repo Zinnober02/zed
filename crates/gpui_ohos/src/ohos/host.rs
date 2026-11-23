@@ -44,6 +44,10 @@ pub(crate) mod op {
     /// What shows through the window: opaque, transparent or blurred, as the
     /// theme asks for.
     pub const SET_BACKGROUND: i32 = 21;
+    /// Offer a file drag to the system: the argument is a JSON array of
+    /// `{"path": string, "is_dir": bool}`. The host runs it on the window's own
+    /// thread, which is the only one allowed to touch the ArkUI node.
+    pub const START_DRAG: i32 = 22;
 }
 
 /// 问宿主的那些问题。答案是一份 JSON 文档，形状按 op 写在 `query` 上方。
@@ -88,6 +92,12 @@ pub(crate) mod event {
     /// JSON escapes tabs inside strings, so splitting the first two fields at
     /// their tabs stays safe.
     pub const QUERY_ANSWER: i32 = 10;
+    /// The system's heat level changed, as one of `@ohos.thermal`'s numbers.
+    ///
+    /// The system API is ArkTS only, and there is no C one, so the page reports
+    /// it. The level is remembered here so `thermal_state` can answer without a
+    /// round trip to the page.
+    pub const THERMAL: i32 = 11;
 }
 
 /// Function pointers implemented by the ArkTS host.
