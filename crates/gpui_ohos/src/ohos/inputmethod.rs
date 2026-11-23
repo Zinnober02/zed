@@ -6,7 +6,7 @@
 //! the input method, which is what makes it enter composing mode.
 
 use std::ffi::{CString, c_char, c_int, c_void};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 unsafe extern "C" {
@@ -299,17 +299,54 @@ unsafe extern "C" fn on_move_cursor(_proxy: *mut c_void, direction: i32) {
 ///
 /// 回车键的类型与文本输入的类型都取编辑器最常见的那个：多行、没有特定回车含义。
 /// 不推送的话输入法用默认值，回车键会被当成单行输入框的提交键。
-fn notify_configuration(proxy: *mut c_void) {
-    /// IME_ENTER_KEY_UNSPECIFIED
-    const ENTER_UNSPECIFIED: i32 = 0;
+fn notify_configuration(proxy: *mut c_void, enter_key: i32) {
     /// IME_TEXT_INPUT_TYPE_MULTILINE
     const MULTILINE: i32 = 1;
     let Some(notify) = NOTIFY_CONFIGURATION.get() else {
         return;
     };
-    // SAFETY: proxy 是刚绑定成功拿到的那一个，通知函数只读它。
-    let code = unsafe { notify(proxy, ENTER_UNSPECIFIED, MULTILINE) };
-    super::vk::log(&format!("[gpui_ohos] ime configuration change code={code}"));
+    // SAFETY: proxy 是绑定成功时存下的那一个，通知函数只读它。
+    let code = unsafe { notify(proxy, enter_key, MULTILINE) };
+    super::vk::log(&format!(
+        "[gpui_ohos] ime configuration change enter={enter_key} code={code}"
+    ));
+}
+
+
+/// 编辑器要的确认键形态，最近一次由编辑器报上来的那个。
+///
+/// 编辑器每一帧算一次它想要的形态并交到这里，输入法只在变化时才需要知道，所以与上一次
+/// 发出去的比，变了才推。绑定发生在任何一帧之前，那时还没有编辑器报过形态，先按未指定。
+static ENTER_KEY: AtomicI32 = AtomicI32::new(ENTER_KEY_UNSPECIFIED);
+
+/// IME_ENTER_KEY_UNSPECIFIED
+const ENTER_KEY_UNSPECIFIED: i32 = 0;
+
+/// 编辑器报了它想要的确认键形态。
+///
+/// 按语义映射：确认键提交这个输入框是 `Done`，换下一个是 `Next`，上一个是 `Previous`，
+/// 发起搜索是 `Search`，发送消息是 `Send`，跳转是 `Go`，插入换行是 `Newline`。没有具体
+/// 含义的交给输入法自己决定。
+pub(crate) fn set_enter_key(action: crate::TextInputAction) {
+    use crate::TextInputAction;
+    let key = match action {
+        TextInputAction::Unspecified => ENTER_KEY_UNSPECIFIED,
+        TextInputAction::Enter => 8,
+        TextInputAction::Done => 6,
+        TextInputAction::Go => 2,
+        TextInputAction::Next => 5,
+        TextInputAction::Previous => 7,
+        TextInputAction::Search => 3,
+        TextInputAction::Send => 4,
+    };
+    if ENTER_KEY.swap(key, Ordering::SeqCst) == key {
+        return;
+    }
+    let proxy = PROXY.load(Ordering::Relaxed) as *mut c_void;
+    if proxy.is_null() {
+        return;
+    }
+    notify_configuration(proxy, key);
 }
 
 /// 下一拍是否要把周围文本推一遍。
@@ -570,7 +607,7 @@ pub(crate) fn attach() {
             super::vk::log(&format!("[gpui_ohos] IME showTextInput code={show_code}"));
             // 绑定成功之后立刻把编辑框的形态告诉输入法。它据此决定回车键长什么样、
             // 文本框能不能换行；不问它就一直用默认值。
-            notify_configuration(proxy_out);
+            notify_configuration(proxy_out, ENTER_KEY.load(Ordering::SeqCst));
             // 周围文本要等编辑器把第一帧的文本读出来才有，所以放到下一拍再推。
             // 少这一推，输入法手里的上下文要等到用户第一次改动才会出现。
             PUSH_CONTEXT.store(true, Ordering::SeqCst);

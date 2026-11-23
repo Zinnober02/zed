@@ -967,6 +967,12 @@ impl PlatformWindow for OhosWindow {
         Capslock::default()
     }
 
+    fn set_text_input_configuration(&mut self, configuration: crate::TextInputConfiguration) {
+        // 编辑器每一帧都算一次它想要的确认键形态。输入法只在变化时需要知道，判断与
+        // 推送都在下面那一处，这里只把值交过去。
+        super::inputmethod::set_enter_key(configuration.input_action);
+    }
+
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
         *self.shared.input_handler.borrow_mut() = Some(input_handler);
     }
