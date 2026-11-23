@@ -281,7 +281,10 @@ impl LspAdapter for VtslsLspAdapter {
                 "showOnAllFunctions": true
             },
             "tsserver": {
-                "maxTsServerMemory": 8192
+                // 沙箱给应用的内存上限是 4 GB。上游这个值默认 8192，在桌面上没有问题，
+                // 在这里会让 tsserver 一启动就去申请 8 GB 的 V8 堆，申请不到就直接退出。
+                // 这是堆的上限，不是预分配：正常项目用不到 2 GB。
+                "maxTsServerMemory": 2048
             },
         });
 
@@ -307,6 +310,14 @@ impl LspAdapter for VtslsLspAdapter {
         if let Some(override_options) = override_options {
             merge_json_value_into(override_options, &mut default_workspace_configuration)
         }
+
+        // 语言服务起不来时，先要知道它收到的到底是什么。这两项决定 tsserver 怎么起：
+        // 堆上限决定它要不要向系统申请一大块地址空间，tsdk 决定它加载哪一份 TypeScript。
+        log::info!(
+            "vtsls configuration: tsdk={:?} maxTsServerMemory={}",
+            tsdk_path,
+            default_workspace_configuration["typescript"]["tsserver"]["maxTsServerMemory"]
+        );
 
         Ok(default_workspace_configuration)
     }
