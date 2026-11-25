@@ -44,9 +44,10 @@ pub(crate) mod op {
     /// What shows through the window: opaque, transparent or blurred, as the
     /// theme asks for.
     pub const SET_BACKGROUND: i32 = 21;
-    /// Offer a file drag to the system: the argument is a JSON array of
-    /// `{"path": string, "is_dir": bool}`. The host runs it on the window's own
-    /// thread, which is the only one allowed to touch the ArkUI node.
+    /// Offer a file drag to the system: the argument is
+    /// `{"entries": [{"path": string, "is_dir": bool}], "x": number, "y": number}`.
+    /// The host runs it on the window's own thread, which is the only one allowed
+    /// to touch the ArkUI node.
     pub const START_DRAG: i32 = 22;
 }
 

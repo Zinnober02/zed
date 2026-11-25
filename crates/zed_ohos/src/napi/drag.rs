@@ -36,12 +36,47 @@ fn parse(arg: &[u8]) -> Vec<Entry> {
 }
 
 /// 一个本地路径在 UDMF 里的写法。
+///
+/// 拖拽来源给的是文件系统路径，统一数据管理要的是地址，所以补上协议头。
 fn file_uri(path: &str) -> String {
-    if path.starts_with("file://") {
-        path.to_string()
-    } else {
-        format!("file://{path}")
+    format!("file://{path}")
+}
+
+/// 往这次拖拽的数据里加一个文件。失败时已经建出来的东西就地释放，不留给调用方。
+///
+/// SAFETY: 只用手上这两个对象，都由调用方持有到本函数返回之后。
+unsafe fn add_entry(data: *mut ndk::OH_UdmfData, path: &str) -> Result<(), &'static str> {
+    let record = unsafe { ndk::OH_UdmfRecord_Create() };
+    if record.is_null() {
+        return Err("has no record");
     }
+    let Ok(text) = CString::new(file_uri(path)) else {
+        unsafe { ndk::OH_UdmfRecord_Destroy(record) };
+        return Err("holds a NUL");
+    };
+    let uri = unsafe { ndk::OH_UdsFileUri_Create() };
+    if uri.is_null() {
+        unsafe { ndk::OH_UdmfRecord_Destroy(record) };
+        return Err("has no unified file uri");
+    }
+    let set = unsafe { ndk::OH_UdsFileUri_SetFileUri(uri, text.as_ptr()) };
+    let added = if set == 0 {
+        unsafe { ndk::OH_UdmfRecord_AddFileUri(record, uri) }
+    } else {
+        set
+    };
+    // 地址已经复制进记录，这一份可以还回去。
+    unsafe { ndk::OH_UdsFileUri_Destroy(uri) };
+    if added != 0 {
+        unsafe { ndk::OH_UdmfRecord_Destroy(record) };
+        return Err("was refused");
+    }
+    // 并进 data 之后记录归它，这一侧不再释放。
+    if unsafe { ndk::OH_UdmfData_AddRecord(data, record) } != 0 {
+        unsafe { ndk::OH_UdmfRecord_Destroy(record) };
+        return Err("could not join the drag");
+    }
+    Ok(())
 }
 
 /// 发起一次拖拽。id 指名窗口，arg 是要拖的文件与起点。
@@ -77,45 +112,14 @@ pub fn start(id: &[u8], arg: &[u8], x: f32, y: f32) {
             return;
         }
         for entry in &entries {
-            let record = ndk::OH_UdmfRecord_Create();
-            if record.is_null() {
-                log::warn(log::Component::Surface, "drag: no record for an entry");
-                continue;
-            }
-            let uri = ndk::OH_UdsFileUri_Create();
-            let Ok(text) = CString::new(file_uri(&entry.path)) else {
-                log::warn(log::Component::Surface, "drag: the path holds a NUL");
-                ndk::OH_UdmfRecord_Destroy(record);
-                continue;
-            };
-            let set = if uri.is_null() {
-                log::warn(log::Component::Surface, "drag: no unified file uri");
-                ndk::OH_UdmfRecord_Destroy(record);
-                continue;
-            } else {
-                ndk::OH_UdsFileUri_SetFileUri(uri, text.as_ptr())
-            };
-            let added = if set == 0 {
-                ndk::OH_UdmfRecord_AddFileUri(record, uri)
-            } else {
-                set
-            };
-            ndk::OH_UdsFileUri_Destroy(uri);
-            if added != 0 {
-                log::warn(
+            // 一条记录要么并进 data，要么在这里被释放。中间任何一步失败都走同一条
+            // 收尾，不必逐个分支各写一遍。
+            match add_entry(data, &entry.path) {
+                Ok(()) => {}
+                Err(reason) => log::warn(
                     log::Component::Surface,
-                    &format!("drag: {} was refused code={added}", entry.path),
-                );
-                ndk::OH_UdmfRecord_Destroy(record);
-                continue;
-            }
-            // 记录交出去之后由 data 拥有，不再由这一侧释放。
-            if ndk::OH_UdmfData_AddRecord(data, record) != 0 {
-                log::warn(
-                    log::Component::Surface,
-                    &format!("drag: {} could not join the drag", entry.path),
-                );
-                ndk::OH_UdmfRecord_Destroy(record);
+                    &format!("drag: {} {reason}", entry.path),
+                ),
             }
         }
         if ndk::OH_ArkUI_DragAction_SetData(action, data) != 0 {
@@ -124,6 +128,9 @@ pub fn start(id: &[u8], arg: &[u8], x: f32, y: f32) {
             ndk::OH_UdmfData_Destroy(data);
             return;
         }
+        // 从 SetData 返回之后这份数据归 DragAction，系统在拖拽期间要读它。那次拖拽的
+        // 时长由用户决定，所以这一侧不再释放它——释放了系统读到的就是已经还给分配器的
+        // 那一块。
         ndk::OH_ArkUI_DragAction_SetPointerId(action, 0);
         ndk::OH_ArkUI_DragAction_SetTouchPointX(action, x);
         ndk::OH_ArkUI_DragAction_SetTouchPointY(action, y);
@@ -133,6 +140,5 @@ pub fn start(id: &[u8], arg: &[u8], x: f32, y: f32) {
             &format!("drag: started entries={} code={code}", entries.len()),
         );
         ndk::OH_ArkUI_DragAction_Dispose(action);
-        ndk::OH_UdmfData_Destroy(data);
     }
 }

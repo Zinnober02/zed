@@ -910,14 +910,14 @@ impl OhosPlatform {
     /// How many frames one tick may produce while the benchmark runs.
     const BENCHMARK_BURST: usize = 32;
 
-    /// Apply a focus change queued by `handle_host_event`. Only one window is
-    /// active at a time, so the others are marked inactive; leaving them active
-    /// keeps the input method attached to a window the user already left.
+    /// 把宿主报的热状态交给订阅者。
+    ///
+    /// 回调包着应用的状态，被调用方可能在回调里更新窗口，所以它不在收到事件的那次
+    /// 更新里跑。
     fn apply_pending_thermal(&self) {
         if !self.pending_thermal.replace(false) {
             return;
         }
-        // 回调包着应用的状态，被调用方可能在回调里更新窗口，所以它不能在那次更新里跑。
         let mut callback = self.on_thermal_change.borrow_mut().take();
         if let Some(callback) = callback.as_mut() {
             callback();
@@ -925,6 +925,9 @@ impl OhosPlatform {
         *self.on_thermal_change.borrow_mut() = callback;
     }
 
+    /// Apply a focus change queued by `handle_host_event`. Only one window is
+    /// active at a time, so the others are marked inactive; leaving them active
+    /// keeps the input method attached to a window the user already left.
     fn apply_pending_focus(&self) {
         let Some((id, active)) = self.pending_focus.borrow_mut().take() else {
             return;
@@ -1806,19 +1809,14 @@ impl Platform for OhosPlatform {
 
     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
         let url = url.to_string();
-        self.background_executor.spawn(async move {
-            // 系统按别名存，同一地址上可能有多个账号，所以一条地址对应的是「最近写进去
-            // 的那个账号」。别名里带着用户名，这里没有用户名可查，就按地址查一次。
-            Ok(super::credentials::read(&url, "")
-                .await?
-                .map(|secret| (String::new(), secret)))
-        })
+        self.background_executor
+            .spawn(async move { Ok(super::credentials::read(&url).await?) })
     }
 
     fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
         let url = url.to_string();
         self.background_executor
-            .spawn(async move { Ok(super::credentials::delete(&url, "").await?) })
+            .spawn(async move { Ok(super::credentials::delete(&url).await?) })
     }
 
     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {

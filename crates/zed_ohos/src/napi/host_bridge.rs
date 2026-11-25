@@ -360,8 +360,8 @@ unsafe extern "C" fn op_on_js(
 /// 发起一次拖拽的命令号，与 `gpui_ohos::host::op::START_DRAG` 是同一个。
 const DRAG_OP: i32 = 22;
 
-/// 拖拽起点。载荷是 `{"entries": [...], "x": f32, "y": f32}`，取自按下时指针的位置，
-/// 系统的拖拽预览从这里长出来。取不到就按原点，拖拽本身仍然成立。
+/// 拖拽起点。载荷是 `{"entries": [...], "x": number, "y": number}`，取自按下时指针的
+/// 位置，系统的拖拽预览从这里长出来。取不到就按原点：预览的位置不对，拖拽本身仍然成立。
 fn drag_point(arg: &[u8]) -> (f32, f32) {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(arg) else {
         return (0.0, 0.0);
