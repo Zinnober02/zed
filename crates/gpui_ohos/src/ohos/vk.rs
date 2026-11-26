@@ -1,11 +1,11 @@
 //! Hand-written, zero-dependency Vulkan renderer for OHOS.
 //!
 //! Everything goes through dlopen("libvulkan.so") plus vkGetInstanceProcAddr /
-//! vkGetDeviceProcAddr; no ash, no wgpu, no build scripts. This is the same path
-//! verified on the HarmonyOS PC (3120x2080 swapchain, clear + present).
+//! vkGetDeviceProcAddr; no ash, no wgpu, no build scripts.
 //!
-//! For now the renderer only clears the swapchain image. The GPUI scene pipeline
-//! is layered on top of this in later milestones.
+//! One frame draws four kinds of primitive - solid quads, paths, glyphs from the
+//! monochrome atlas and colour sprites from the RGBA atlas - in the order the scene's
+//! batches ask for, then presents the swapchain image.
 
 #![allow(non_camel_case_types)]
 
@@ -549,8 +549,8 @@ pub struct VkRenderer {
     /// Per-frame command buffers; `command_buffer` is the one being recorded.
     command_buffers: Vec<*mut c_void>,
     command_buffer: *mut c_void,
-    /// Per-frame semaphores and fences, so the CPU can record the next frame
-    /// while the GPU still executes the previous one.
+    /// Per-frame semaphores and fences, so the CPU records the next frame while the
+    /// GPU still executes the previous one.
     image_available: Vec<u64>,
     render_finished: Vec<u64>,
     in_flight: Vec<u64>,
@@ -568,7 +568,6 @@ pub struct VkRenderer {
 }
 
 impl VkRenderer {
-    /// Create the whole Vulkan stack for an OHNativeWindow from an XComponent.
     pub fn new(window: *mut c_void, width: u32, height: u32) -> anyhow::Result<Self> {
         let libname = CString::new("libvulkan.so").unwrap();
         let lib = unsafe { dlopen(libname.as_ptr(), RTLD_NOW) };
@@ -899,9 +898,9 @@ impl VkRenderer {
     /// Largest side the device allows in one 2D image, or zero when the driver
     /// does not answer, which leaves the caller its own limit.
     ///
-    /// The properties are read through a raw buffer the way `read_gpu_specs` reads
-    /// the same struct: it is far larger than the one field wanted here, and the
-    /// offsets up to the limits are the ones the specification lays down.
+    /// The atlas is square, so the 1D limit bounds it just as well as the 2D one. The
+    /// properties are read through a raw buffer the way `read_gpu_specs` reads the
+    /// same struct: it is far larger than the one field wanted here.
     fn read_max_image_dimension_2d(&self) -> u32 {
         type PFN_vkGetPhysicalDeviceProperties = unsafe extern "C" fn(u64, *mut c_void);
         let proc = self.inst_proc("vkGetPhysicalDeviceProperties");
@@ -911,13 +910,13 @@ impl VkRenderer {
         let get_props: PFN_vkGetPhysicalDeviceProperties = unsafe { std::mem::transmute(proc) };
         let mut raw = [0u8; 2048];
         unsafe { get_props(self.physical_device, raw.as_mut_ptr() as *mut c_void) };
-        // apiVersion, driverVersion, vendorID and deviceID (16 bytes), deviceName
-        // (256), pipelineCacheUUID (16), which puts VkPhysicalDeviceLimits at 288;
-        // its first field is maxImageDimension1D and maxImageDimension2D follows it.
+        // apiVersion, driverVersion, vendorID and deviceID are 16 bytes, deviceType
+        // 4, deviceName 256, pipelineCacheUUID 16, which puts VkPhysicalDeviceLimits
+        // at 292. Its first field is maxImageDimension1D, which is what a square atlas
+        // is bounded by, so that is the one read here.
         u32::from_ne_bytes(raw[292..296].try_into().unwrap())
     }
 
-    /// See the field of the same name: what the atlas may grow to.
     pub fn max_image_dimension_2d(&self) -> u32 {
         self.max_image_dimension_2d
     }
@@ -1013,8 +1012,7 @@ impl VkRenderer {
         Ok(())
     }
 
-    /// Make sure the given frame slot owns a staging buffer of at least
-    /// `bytes`, reusing the existing one whenever it is big enough.
+    /// Make sure the frame slot owns a staging buffer of at least `bytes`.
     fn ensure_staging(&mut self, frame: usize, bytes: u64) -> anyhow::Result<()> {
         while self.staging.len() <= frame {
             self.staging.push((0, 0, std::ptr::null_mut(), 0));
@@ -1022,9 +1020,8 @@ impl VkRenderer {
         if self.staging[frame].3 >= bytes {
             return Ok(());
         }
-        // The previous buffer is released before its slot is replaced: handing
-        // it to the driver and forgetting it leaked a buffer plus its memory on
-        // every growth.
+        // The previous buffer is released before the slot is replaced; forgetting it
+        // leaked a buffer and its memory on every growth.
         let (mut old_buffer, mut old_memory, _mapped, _size) = self.staging[frame];
         if old_buffer != 0 || old_memory != 0 {
             self.release_buffer(&mut old_buffer, &mut old_memory);
@@ -1184,17 +1181,15 @@ impl VkRenderer {
         } else {
             PRESENT_MODE_FIFO
         };
-        // Which modes the compositor offers decides whether the frame rate can
-        // exceed the display refresh rate at all.
+        // Which modes the compositor offers decides whether the frame rate can exceed
+        // the display refresh rate at all.
         log(&format!(
             "[gpui_ohos] present modes {modes:?} -> mode={present_mode}"
         ));
 
-        // The requested size is what both the comparison in resize and the image
-        // extent are keyed on. Taking the driver's current_extent here wrote a
-        // value that lags the window back into these fields, so a fast sequence
-        // of resizes kept landing on the previous size and the correct request
-        // was then swallowed as a duplicate.
+        // The requested size is what the comparison in resize and the image extent are
+        // keyed on. Taking the driver's current_extent, which lags the window, made a
+        // fast sequence of resizes swallow the correct request as a duplicate.
         let (sw, sh) = (self.width, self.height);
 
         let old = self.swapchain;
@@ -1203,11 +1198,9 @@ impl VkRenderer {
             p_next: std::ptr::null(),
             flags: 0,
             surface: self.surface,
-            // Three images is what the three upstream platforms ask for: Windows
-            // sets BUFFER_COUNT = 3, Wayland's mailbox defaults to three, and so
-            // does macOS. Every image beyond that is one more frame of queueing
-            // delay, and an editor cares about input latency far more than about
-            // that headroom.
+            // Three images, as the upstream platforms ask for. Every image beyond that
+            // is one more frame of queueing delay, and an editor cares about input
+            // latency far more than about the headroom.
             min_image_count: caps.min_image_count.max(3).min(caps.max_image_count.max(3)),
             image_format: chosen.format,
             image_color_space: chosen.color_space,
@@ -1348,10 +1341,9 @@ impl VkRenderer {
 
     /// Rebuild the swapchain at the size this renderer already records.
     ///
-    /// The driver reporting the swapchain as out of date or suboptimal used to
-    /// call resize with the size it already believed it had, which the comparison
-    /// above turns into a no-op - so a stale swapchain was never replaced and the
-    /// window kept showing the old picture stretched to the new size.
+    /// A stale swapchain cannot go through resize: the size is unchanged, so the
+    /// comparison there turns it into a no-op and the window keeps showing the old
+    /// picture stretched to the new size.
     pub fn recreate_swapchain(&mut self) -> anyhow::Result<()> {
         if self.width == 0 || self.height == 0 {
             return Ok(());
@@ -1363,10 +1355,8 @@ impl VkRenderer {
 }
 
 impl VkRenderer {
-    /// Fetch a device entry point without failing.
-    ///
-    /// Teardown runs even when the driver is already unhappy, so a symbol that
-    /// is not there skips that one step instead of aborting the whole release.
+    /// Fetch a device entry point without failing: teardown runs even when the driver
+    /// is already unhappy, so a missing symbol skips one step instead of the release.
     fn try_dev_proc<T: Copy>(&self, name: &str) -> Option<T> {
         let pointer = self.dev_proc(name);
         if pointer.is_null() {
@@ -1375,7 +1365,6 @@ impl VkRenderer {
         Some(unsafe { std::mem::transmute_copy::<*const c_void, T>(&pointer) })
     }
 
-    /// Release a buffer and the memory bound to it.
     fn release_buffer(&self, buffer: &mut u64, memory: &mut u64) {
         if *buffer != 0 {
             if let Some(destroy) = self.try_dev_proc::<PFN_vkDestroyBuffer>("vkDestroyBuffer") {
@@ -1390,18 +1379,14 @@ impl VkRenderer {
             *memory = 0;
         }
     }
-    /// Releases everything this renderer created.
-    ///
-    /// The order is the one the specification requires: children before their
-    /// parents, and the library last of all because every function pointer came
-    /// from it. Dropping it before the device it created objects with was an
-    /// order the driver does not promise to survive. Idempotent, so the failure
-    /// paths in `new` can call it as well.
+    /// Releases everything this renderer created, in the order the specification
+    /// requires: children before their parents, and the library last because every
+    /// function pointer came from it. Idempotent, so the failure paths in `new` can
+    /// call it as well.
     fn destroy(&mut self) {
         if !self.device.is_null() {
             unsafe { (self.fns.wait_idle)(self.device) };
-            // Pipelines and their buffers before the device goes: they reference
-            // descriptor pools, views and memory that must not outlive them.
+            // Pipelines first: they reference descriptor pools, views and memory.
             if let Some(mut pipeline) = self.text.take() {
                 pipeline.destroy(self);
             }
@@ -1487,11 +1472,11 @@ impl Drop for VkRenderer {
 }
 
 // ===========================================================================
-// Software compositing path (M2 text)
+// Buffers, memory and uploads
 //
-// Instead of a full descriptor/pipeline setup, the scene is composited on the
-// CPU (solid quads plus glyph coverage) and uploaded to the swapchain image
-// through a host-visible staging buffer.
+// The struct constants, the structs and the function pointers below describe what
+// the vertex buffers and the atlas uploads need: buffer and memory creation, a
+// host-visible mapping, and a buffer-to-image copy behind a layout barrier.
 // ===========================================================================
 
 const ST_BUFFER_CREATE_INFO: u32 = 12;
@@ -1680,7 +1665,11 @@ impl VkRenderer {
 }
 
 // ===========================================================================
-// GPU glyph pipeline (textured quads from the monochrome atlas)
+// Pipelines
+//
+// Four draw pipelines. create_image_pipeline builds the state for one texture and
+// serves both atlases: glyphs sample the R8 coverage mask, colour images sample RGBA.
+// create_vertex_pipeline does the same for the quad and path pipelines.
 // ===========================================================================
 
 const ST_IMAGE_CREATE_INFO: u32 = 14;
@@ -2061,8 +2050,7 @@ type PFN_vkCmdDraw = unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32);
 type PFN_vkCmdSetViewport = unsafe extern "C" fn(*mut c_void, u32, u32, *const VkViewport);
 type PFN_vkCmdSetScissor = unsafe extern "C" fn(*mut c_void, u32, u32, *const VkRect2D);
 
-/// Vertex layout shared with the shader: the fields are written into the GPU
-/// buffer and never read back on the CPU.
+/// Vertex layout shared with the shader; never read back on the CPU.
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub struct GlyphVertex {
@@ -2076,8 +2064,8 @@ pub struct GlyphVertex {
     pub a: f32,
 }
 
-/// Rounded-rectangle vertex: NDC position, local offset and half extents in
-/// device pixels, per-corner radii, border width and both colours.
+/// Rounded-rectangle vertex: NDC position, local offset and half extents in device
+/// pixels, per-corner radii, border width and both colours.
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub struct QuadVertex {
@@ -2112,14 +2100,11 @@ pub enum DrawPipeline {
     Sprites,
 }
 
-/// One contiguous run of primitives sharing a pipeline and a clip rect.
+/// One contiguous run of primitives sharing a pipeline and a clip rect, drawn with a
+/// single vkCmdDraw in that pipeline's vertex buffer.
 ///
-/// GPUI hands the scene over sorted by draw order, and Scene::batches() merges
-/// the per-kind lists back into that order, so a run like this is a single
-/// vkCmdDraw(first_vertex, vertex_count, 1, 0) in that pipeline vertex buffer.
-/// Keeping the order matters: a popup background is a quad while the page text
-/// behind it is glyphs, so drawing all quads first used to put the page text on
-/// top of the popup.
+/// The order is painter order: a popup background is a quad while the page text
+/// behind it is glyphs, so drawing all quads first put the page text on top.
 pub struct DrawBatch {
     pub pipeline: DrawPipeline,
     pub first_vertex: u32,
@@ -2128,9 +2113,8 @@ pub struct DrawBatch {
     pub scissor: (i32, i32, u32, u32),
 }
 
-/// Path triangle vertex: NDC position, GPUI curve-encoding st coordinate
-/// and the path colour.
-
+/// Path triangle vertex: NDC position, GPUI curve-encoding st coordinate and the
+/// path colour.
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub struct PathVertex {
@@ -2175,8 +2159,8 @@ struct QuadPipeline {
     vertex_size: u64,
 }
 
-/// Owns the descriptor set, image view and sampler: the handles are held to
-/// keep the Vulkan objects alive, not read back.
+/// Owns the descriptor set, image view and sampler; the handles are held to keep the
+/// Vulkan objects alive, not read back.
 #[allow(dead_code)]
 struct TextPipeline {
     descriptor_set_layout: u64,
@@ -2210,17 +2194,13 @@ pub(crate) struct AtlasExtents {
 }
 
 impl TextPipeline {
-    /// Rebuild the atlas image, the view over it and the descriptor set that names
-    /// it, at a new size.
+    /// Rebuild the atlas image, the view over it and the descriptor set that names it.
     ///
-    /// Only the image depends on the size: the sampler, the descriptor set layout
-    /// and the pipeline stay, and the descriptor set is rewritten to point at the
-    /// new view. The new image is empty, so the caller uploads the atlas into it
-    /// afterwards.
+    /// Only the image depends on the size; the new image is empty, so the caller
+    /// uploads the atlas into it afterwards.
     fn resize(&mut self, renderer: &VkRenderer, extent: u32) -> anyhow::Result<()> {
-        // A frame that was already submitted may still be sampling the view that is
-        // about to go. An atlas grows a handful of times in a session, so waiting
-        // for the device costs nothing worth avoiding.
+        // A submitted frame may still be sampling the view about to go, and an atlas
+        // grows a handful of times in a session, so wait for the device.
         unsafe { (renderer.fns.wait_idle)(renderer.device) };
         if self.view != 0 {
             if let Some(destroy) =
@@ -2284,9 +2264,7 @@ impl TextPipeline {
         self.resize(renderer, extent)
     }
 
-    /// Releases what this pipeline owns, in the order the references require:
-    /// descriptor sets belong to their pool, a pipeline to its layout, a view to
-    /// its image.
+    /// Releases what this pipeline owns, children before their parents.
     fn destroy(&mut self, renderer: &VkRenderer) {
         if self.descriptor_pool != 0 {
             if let Some(destroy) =
@@ -2404,8 +2382,8 @@ impl PathPipeline {
         self.vertex_mapped = std::ptr::null_mut();
     }
 }
-/// Decode SPIR-V words without assuming the byte array is 4-byte aligned
-/// (debug builds check that precondition and abort when it does not hold).
+/// Decode SPIR-V words without assuming the byte array is 4-byte aligned (debug builds
+/// check that precondition and abort when it does not hold).
 fn spirv_words(bytes: &[u8]) -> Vec<u32> {
     bytes
         .chunks_exact(4)
@@ -2434,12 +2412,11 @@ fn load_path_spirv() -> Vec<u32> {
 }
 
 impl VkRenderer {
-    /// Create one sampled image of `extent` square, in `format`, with its memory
-    /// bound and a view over the whole of it.
+    /// Create one sampled image of `extent` square in `format`, with its memory bound
+    /// and a view over the whole of it.
     ///
-    /// The atlas image is recreated on its own when the atlas grows, so it is
-    /// built here instead of inline in the pipeline: everything else a pipeline
-    /// owns does not depend on the size.
+    /// The atlas image is recreated on its own when the atlas grows, so it is built here
+    /// rather than inside the pipeline.
     fn create_atlas_image(&self, format: u32, extent: u32) -> anyhow::Result<(u64, u64, u64)> {
         let create_image: PFN_vkCreateImage = dev_fn!(self, "vkCreateImage", PFN_vkCreateImage);
         let image_reqs: PFN_vkGetImageMemoryRequirements = dev_fn!(
@@ -2528,9 +2505,8 @@ impl VkRenderer {
         Ok((image, image_memory, view))
     }
 
-    /// Build one textured-quad pipeline over its own atlas image. Glyphs sample
-    /// an R8 coverage mask, colour images sample RGBA, but the vertex layout and
-    /// the rest of the state are identical, so both share this builder.
+    /// Build one textured-quad pipeline over its own atlas image. Glyphs sample an R8
+    /// coverage mask and colour images RGBA, with identical vertex layout.
     fn create_image_pipeline(
         &mut self,
         format: u32,
@@ -2891,8 +2867,8 @@ impl VkRenderer {
         Ok(())
     }
 
-    /// Colour images live in their own RGBA atlas; they used to be uploaded into
-    /// the glyph mask atlas, which scribbled over glyphs.
+    /// Colour images live in their own RGBA atlas: uploading them into the glyph mask
+    /// atlas scribbled over glyphs.
     fn create_sprite_pipeline(&mut self, extent: u32) -> anyhow::Result<()> {
         let pipeline =
             self.create_image_pipeline(FORMAT_R8G8B8A8_UNORM, extent, load_sprite_spirv())?;
@@ -2900,9 +2876,8 @@ impl VkRenderer {
         Ok(())
     }
 
-    /// Shared fixed-function state for pipelines that only need a vertex
-    /// buffer: shader stages, vertex input, alpha blending and a dynamic
-    /// viewport.
+    /// Shared fixed-function state for pipelines that only need a vertex buffer:
+    /// shader stages, vertex input, alpha blending and a dynamic viewport.
     fn create_vertex_pipeline(
         &self,
         name: &str,
@@ -3100,7 +3075,6 @@ impl VkRenderer {
         Ok((pipeline_layout, pipeline))
     }
 
-    /// Rounded-rectangle pipeline for scene quads.
     fn create_quad_pipeline(&mut self) -> anyhow::Result<()> {
         let attributes = [
             (0u32, FORMAT_R32G32_SFLOAT, 0u32),
@@ -3139,7 +3113,6 @@ impl VkRenderer {
         Ok(())
     }
 
-    /// Path pipeline: GPUI's curve-encoded triangle list.
     fn create_path_pipeline(&mut self) -> anyhow::Result<()> {
         let attributes = [
             (0u32, FORMAT_R32G32_SFLOAT, 0u32),
@@ -3257,10 +3230,9 @@ impl VkRenderer {
         if self.sprites.is_none() {
             self.create_sprite_pipeline(extents.sprites.0.max(extents.sprites.1))?;
         }
-        // The four pipelines were created just above, so their absence is a bug;
-        // noticing it here rather than where they are used keeps that bug from
-        // panicking inside the draw path, which would take the whole application
-        // down over a single frame.
+        // The four pipelines were created just above, so their absence is a bug:
+        // bailing here rather than panicking inside the draw path keeps one frame from
+        // taking the whole application down.
         if self.text.is_none()
             || self.sprites.is_none()
             || self.quads.is_none()
@@ -3269,11 +3241,9 @@ impl VkRenderer {
             super::vk::log("[gpui_ohos] a pipeline is missing, skipping the frame");
             return Ok(false);
         }
-        // An atlas that grew leaves this frame's texture too small, and the frame
-        // would sample content the texture never received. The size only changes
-        // between frames, on the insert path, so this is a comparison and not a
-        // lock. The pixels come back through `uploads`: the atlas reports what it
-        // already held as dirty when it grows.
+        // An atlas that grew leaves this frame's texture too small, and the frame would
+        // sample content the texture never received. The pixels come back through
+        // `uploads`: the atlas reports what it already held as dirty when it grows.
         if let Some(mut pipeline) = self.text.take() {
             let resized = pipeline.resize_if_needed(self, extents.text);
             self.text = Some(pipeline);
@@ -3284,10 +3254,9 @@ impl VkRenderer {
             self.sprites = Some(pipeline);
             resized?;
         }
-        // Clamp the incoming geometry to what this frame's ring slot holds, and
-        // do it before the fence is touched: returning after the fence was reset
-        // but before its submission would leave the next frame waiting on that
-        // fence for ever, freezing the UI thread.
+        // Clamp the geometry to what this frame's ring slot holds, before the fence is
+        // touched: returning after the fence was reset but before its submission leaves
+        // the next frame waiting on it for ever and freezes the UI thread.
         let mut quads = quads;
         let mut paths = paths;
         let mut vertices = vertices;
@@ -3474,8 +3443,8 @@ impl VkRenderer {
                         depth: 1,
                     },
                 };
-                // Colour tiles belong in their own RGBA atlas; putting them in the
-                // glyph mask atlas scribbles over the glyphs sharing it.
+                // Colour tiles belong in their own RGBA atlas: the glyph mask atlas is
+                // shared with glyphs.
                 if upload.kind == crate::AtlasTextureKind::Monochrome {
                     text_regions.push(region);
                 } else {
@@ -3762,8 +3731,8 @@ impl VkRenderer {
             anyhow::bail!("vkQueuePresentKHR failed: {pr}");
         }
         let after_present = std::time::Instant::now();
-        // 这一帧的六段并进 `[frame]` 行。以前它们只在下面那条每 60 帧一次的日志里，
-        // 而 hilog 缓冲留不住 60 帧的历史：拖完之后再去看，行已经被冲掉了。
+        // 这一帧的六段并进 `[frame]` 行。以前它们只在每 60 帧一次的那条日志里，而
+        // hilog 缓冲留不住这么久：拖完之后再去看，行已经被冲掉了。
         super::frame_probe::note_vk_frame(
             after_acquire.duration_since(start),
             after_fence.duration_since(after_acquire),
@@ -3773,10 +3742,9 @@ impl VkRenderer {
             after_present.duration_since(after_submit),
         );
         // 这一帧交出去了：把"最新一条输入等了多久"记进分段延迟。放在 present 之后，
-        // 因为那之前的时间都能在下面的 stage 里看到。
+        // 因为那之前的时间都能在 stage 里看到。
         crate::ohos::input_probe::note_present();
-        // Which stage owns the frame time decides what to optimise, so sample it
-        // rather than inferring it from the total.
+        // Which stage owns the frame time decides what to optimise, so sample it.
         static GPU_SAMPLE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let sample = GPU_SAMPLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if sample % 60 == 0 {

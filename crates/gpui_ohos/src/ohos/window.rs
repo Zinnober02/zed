@@ -34,8 +34,8 @@ use super::inputmethod::IME_TEXT_LIMIT;
 use super::platform::SurfaceState;
 use super::vk::{DrawBatch, DrawPipeline, VkRenderer};
 
-/// Clear color used until the GPUI scene renderer lands (M2+).
-/// Teal so it is unambiguous versus the old probe blue.
+/// Every frame's clear color. Teal, so a frame that cleared and drew nothing is
+/// unmistakable in a screenshot.
 const CLEAR_COLOR: [f32; 4] = [0.0, 0.55, 0.45, 1.0];
 
 /// 两次按下算作同一次多击的时间上界。
@@ -62,7 +62,6 @@ pub(crate) fn benchmark_enabled() -> bool {
     BENCHMARK_FRAMES.load(Ordering::Relaxed) > 0
 }
 
-/// Consume one benchmark frame, returning true while the benchmark runs.
 fn take_benchmark_frame() -> bool {
     let remaining = BENCHMARK_FRAMES.load(Ordering::Relaxed);
     if remaining == 0 {
@@ -107,13 +106,11 @@ impl Default for WindowCallbacks {
 
 /// Text read from the editor for the input method.
 ///
-/// Reading it costs a copy of everything it covers, and the platform asks on every
-/// frame, so it is read again only when the editor may have changed it: gpui draws
-/// a frame only when the scene was invalidated, and an edit always invalidates it,
-/// so a frame drawn since the last read is the sign that there is something new to
-/// read. The interval on top of that keeps a document whose scene is invalidated on
-/// every frame — a text selection being dragged, say — from paying for the copy on
-/// every frame.
+/// Reading it costs a copy of everything it covers and the platform asks on every
+/// frame, so it is read again only when a frame was drawn since the last read: gpui
+/// draws only when the scene was invalidated and an edit always invalidates it. The
+/// interval keeps a scene invalidated on every frame — a selection being dragged —
+/// from paying for the copy on every frame.
 struct ImeText {
     text: Arc<String>,
     /// UTF-16 offset in the document where the text starts.
@@ -164,8 +161,8 @@ pub(crate) struct WindowShared {
     click_button: Cell<MouseButton>,
     click_count: Cell<usize>,
     active: Cell<bool>,
-    /// Whether the pointer is over this window, reported by the host's hover
-    /// events. Nothing has entered a window before its first one.
+    /// Whether the pointer is over this window. Nothing has entered a window before
+    /// the host's first hover event.
     hovered: Cell<bool>,
     fullscreen: Cell<bool>,
     appearance: Cell<WindowAppearance>,
@@ -175,8 +172,7 @@ pub(crate) struct WindowShared {
     ime_text: RefCell<Option<ImeText>>,
     render_failure_logged: Cell<bool>,
     frame_count: Cell<u64>,
-    /// Set when the host destroyed this window's surface; the platform then
-    /// stops ticking it and drops its reference.
+    /// Set when the host destroyed this window's surface.
     closed: Cell<bool>,
     /// The last visibility GPUI asked for, so repeated requests are a no-op.
     /// 上一次的键盘请求：可见性与它所属的焦点代数。
@@ -258,12 +254,10 @@ impl WindowShared {
         })
     }
 
-    /// The host-side id, used to route commands to this window.
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
 
-    /// Record that this window is the one the primary surface belongs to.
     pub(crate) fn mark_primary(&self) {
         self.is_primary.set(true);
     }
@@ -300,10 +294,8 @@ impl WindowShared {
 
     /// 光标两侧的文本、光标与锚点的位置（都是 UTF-16），以及光标矩形。
     ///
-    /// 光标每一拍都读：输入法靠它跟随候选窗，慢了就会落在后面。文本只在可能变过时
-    /// 重读，由 `text_around_caret` 决定。
-    ///
-    /// 三个量一次取出来，不从不同来源拼：分开取会让文本与索引不属于同一刻。
+    /// 光标每一拍都读：输入法靠它跟随候选窗。文本只在可能变过时重读，由
+    /// `text_around_caret` 决定。
     pub(crate) fn ime_context(&self) -> Option<TextAroundCaret> {
         let cursor = self.ime_cursor.get();
         let mut guard = self.input_handler.borrow_mut();
@@ -327,16 +319,12 @@ impl WindowShared {
         })
     }
 
-    /// The text the input method mirrors: a window of the document around the
-    /// caret, and the UTF-16 offset it starts at.
+    /// The text the input method mirrors: a window of the document around the caret,
+    /// and the UTF-16 offset it starts at.
     ///
-    /// The input method is never shown more than `IME_TEXT_LIMIT` units, so
-    /// reading more than that window would copy the rest of the document for
-    /// nothing. It is re-read only when the editor may have changed it: a frame
-    /// drawn since the last read says so, because gpui draws only when the scene
-    /// was invalidated and an edit always invalidates it. A caret that has left
-    /// the window makes it unusable whatever the document did, so that re-reads
-    /// it as well.
+    /// The input method is never shown more than `IME_TEXT_LIMIT` units, so a wider
+    /// read copies the rest of the document for nothing. A caret that has left the
+    /// window makes it unusable whatever the document did, so that re-reads it.
     fn text_around_caret(
         &self,
         handler: &mut PlatformInputHandler,
@@ -408,7 +396,6 @@ impl WindowShared {
         self.callbacks.borrow_mut().hover_status_change = callback;
     }
 
-    /// Whether this window has drawn at least one frame.
     pub(crate) fn has_rendered(&self) -> bool {
         self.frame_count.get() > 0
     }
@@ -445,11 +432,9 @@ impl WindowShared {
         self.callbacks.borrow_mut().appearance_changed = callback;
     }
 
-    /// Ask the application whether this window may close.
-    ///
-    /// The application answers here when it needs to save something first, and
-    /// closes the window itself once it is done; saying yes means the platform
-    /// may close it straight away.
+    /// Ask the application whether this window may close. Saying yes means the
+    /// platform may close it straight away; the application that has to save
+    /// something first closes the window itself once it is done.
     pub(crate) fn should_close(&self) -> bool {
         let mut callback = self.callbacks.borrow_mut().should_close.take();
         let allowed = match callback.as_mut() {
@@ -462,9 +447,8 @@ impl WindowShared {
 
     /// Tell the application the platform window is gone.
     ///
-    /// Without this the application only ever cleared a window it closed itself,
-    /// so a window closed from the system stayed in the session and came back the
-    /// next time it started.
+    /// Without this the application only cleared a window it closed itself, so a
+    /// window closed from the system stayed in the session and came back.
     pub(crate) fn notify_closed(&self) {
         let close = self.callbacks.borrow_mut().close.take();
         super::vk::log(&format!(
@@ -502,10 +486,9 @@ impl WindowShared {
             return;
         };
         // A handler that keeps no text of its own - the terminal is one - reports an
-        // empty range, and replacing that range with nothing swallowed the key: the
-        // input method takes the press, hands back "delete this empty span", and the
-        // terminal never saw a backspace at all. There is nothing to delete there, so
-        // the key is dispatched once the handler is released and the view decides.
+        // empty range, and replacing that with nothing swallowed the key. There is
+        // nothing to delete there, so the key is dispatched once the handler is
+        // released and the view decides.
         let mut keys_to_dispatch: Option<(Key, usize)> = None;
         match command {
             ImeCommand::Commit(text) => insert_text(handler, text),
@@ -697,9 +680,8 @@ impl WindowShared {
                 + scene.polychrome_sprites.len()) as u32,
             scene.underlines.len() as u32,
         );
-        // Regions that a dropped frame never copied stay in front of this batch, so
-        // nothing the atlas handed over is lost when a frame does not reach the
-        // display.
+        // Regions a dropped frame never copied stay in front of this batch, so nothing
+        // the atlas handed over is lost.
         let mut uploads = self.pending_uploads.borrow_mut();
         uploads.extend(self.atlas.take_uploads());
         let (atlas_w, atlas_h) = self.atlas.texture_size(AtlasTextureKind::Monochrome);
@@ -744,14 +726,13 @@ impl WindowShared {
         if presented {
             self.present_due.set(false);
         }
-        // What a frame costs on the CPU decides how fast it could go on a display
-        // that asks for more, since presenting itself is paced by the display.
+        // What a frame costs on the CPU decides how fast it could go on a display that
+        // asks for more, since presenting itself is paced by the display.
         static CPU_SAMPLE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let sample = CPU_SAMPLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if sample % 60 == 0 {
             super::vk::log(&format!(
-                // Scene building and presenting, which includes waiting for the
-                // compositor.
+                // Scene building and presenting, including waiting for the compositor.
                 "[gpui_ohos] frame cpu {}us",
                 work_started.elapsed().as_micros()
             ));
@@ -761,8 +742,8 @@ impl WindowShared {
     /// 记下这次按下并发出事件。
     ///
     /// 这是第几击由这一侧算：gpui 不替平台算，Windows、Linux、Web 各有各的那一份。
-    /// 长按要的是编辑器眼里的一次双击（选中按住处的那一个词），而手指只有一次真实
-    /// 按下，所以那种情况下次数由 `long_press` 直接给 2，不再走计数。
+    /// 长按要的是编辑器眼里的一次双击（选中按住处的那一个词），而手指只按了一次，
+    /// 那种情况由 `long_press` 直接给 2。
     fn press(&self, button: MouseButton, position: Point<Pixels>, click_count: usize) {
         self.pointer_position.set(position);
         self.pressed_button.set(Some(button));
@@ -791,8 +772,8 @@ impl WindowShared {
     /// 长按：光标落在按住处，并选中那里的一个词。
     ///
     /// 编辑器对「选中一个词」的实现就是双击（`editor/src/selection.rs` 里
-    /// `click_count == 2` 取 `surrounding_word`），所以这里报 2，与真实的双击走
-    /// 同一条路。次数不经过点击计数：手指只按了一次，计数会给出 1。
+    /// `click_count == 2` 取 `surrounding_word`），所以这里报 2；次数不经过点击计数，
+    /// 否则手指只按了一次，计数会给出 1。
     pub(crate) fn long_press(&self, position: Point<Pixels>) {
         self.press(MouseButton::Left, position, 2);
     }
@@ -856,12 +837,8 @@ pub(crate) struct OhosWindow {
 
 /// Whether closing a window from the application also closes the platform window.
 ///
-/// On, except for the main window. Ending the ability behind a window was measured
-/// to take the whole application down, and the main window belongs to the entry
-/// ability, so it is excluded: only the system's own close button should end it.
-/// The other windows are closed by the host - a sub-window directly, a window of
-/// its own ability instance by ending that instance, which is what the system's
-/// close does for them too.
+/// Applies to every window but the main one: ending the ability behind a window takes the
+/// whole application down, and the main window belongs to the entry ability.
 const CLOSE_WINDOW_WITH_APP: bool = true;
 
 /// Set once the application has asked to quit.
@@ -1527,11 +1504,8 @@ fn push_polychrome_primitive(
 
 /// Builds the frame vertex arrays plus the ordered draw list.
 ///
-/// Walking Scene::batches() instead of "all quads, then all paths, then all
-/// glyphs" is what keeps painter order: a popup background is a quad while the
-/// page text behind it is glyphs, so the old order drew the text on top of the
-/// popup. Each emitted primitive carries its clip rect so the renderer can set
-/// a scissor per run.
+/// Walking Scene::batches() is what keeps painter order: a popup background is a quad
+/// while the page text behind it is glyphs.
 #[allow(clippy::type_complexity)]
 pub(super) fn build_draw_list(
     scene: &Scene,
@@ -1717,14 +1691,9 @@ pub(super) fn build_draw_list(
     (quads, paths, glyphs, sprites, batches)
 }
 
-/// Put text into the focused field of the window.
-///
-/// The marked range is used whenever it is still there: the input method may finish its
-/// preview before it reports the confirmation, and by then the mark is gone, so replacing it
-/// would land nowhere and the confirmed composition would be lost.
 /// 光标两侧的文本与它的位置，同属一版。
 ///
-/// 三个索引都以 UTF-16 计，坐标基于 `left + right`。
+/// `cursor_index` 与 `anchor_index` 都以 UTF-16 计，坐标基于 `left + right`。
 pub(crate) struct TextAroundCaret {
     pub(crate) left: String,
     pub(crate) right: String,
@@ -1759,12 +1728,8 @@ impl Key {
 
 /// 一次删除要覆盖的范围。
 ///
-/// 有选中内容时删整个选区，与键盘上那个键的行为一致：选中之后删除，删的是选中的东西，
-/// 不是光标前那几个字符。没有选中时按方向数 `count` 个字符，`reversed` 说明光标在
-/// 哪一头，退格往前、删除往后。
-///
-/// 范围为空说明没有可删的东西——输入处理器不保存文本时（终端就是）会报一个空选区，
-/// 那种情况交给按键路径，由视图自己决定。
+/// 有选中内容时删整个选区。没有选中时按方向数 `count` 个字符，`reversed` 说明光标在
+/// 哪一头。范围为空说明没有可删的东西，那种情况交给按键路径，由视图自己决定。
 fn deletion_range(
     handler: &mut PlatformInputHandler,
     count: usize,
@@ -1786,6 +1751,11 @@ fn deletion_range(
     })
 }
 
+/// Put text into the focused field of the window.
+///
+/// The marked range is used whenever it is still there: the input method may finish its
+/// preview before it reports the confirmation, and by then the mark is gone, so replacing it
+/// would land nowhere and the confirmed composition would be lost.
 fn insert_text(handler: &mut PlatformInputHandler, text: &str) {
     let range = handler.marked_text_range().or_else(|| {
         handler

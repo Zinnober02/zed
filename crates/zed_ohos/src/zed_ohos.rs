@@ -2,9 +2,9 @@
 
 //! OHOS entry point for Zed.
 //!
-//! The ArkTS host creates an XComponent, then calls
-//! ohos_gpui_app_main with its surface. The shared platform receives the
-//! surface, Zed builds its application on it, and the host drives the frames.
+//! The ArkTS host creates an XComponent, then calls `ohos_gpui_app_main` with its
+//! surface. The shared platform receives the surface, Zed builds its application on it,
+//! and the host drives the frames.
 
 mod host_abi;
 mod napi;
@@ -16,9 +16,8 @@ use gpui_ohos::LogFn;
 
 /// The interactive shell to hand to the terminal, as an absolute path.
 ///
-/// /system/usr/bin/zsh is the shell the system terminal itself runs; /system/bin/sh
-/// is toybox's POSIX shell and only serves as the fallback for a device that ships
-/// no zsh.
+/// /system/bin/sh is toybox's POSIX shell and only serves as the fallback for a device
+/// that ships no zsh.
 fn system_shell() -> &'static str {
     if Path::new("/system/usr/bin/zsh").is_file() {
         "/system/usr/bin/zsh"
@@ -27,13 +26,12 @@ fn system_shell() -> &'static str {
     }
 }
 
-/// Variables this entry point sets for a reason, and which the user's shell must not
-/// take back.
+/// Variables this entry point sets for a reason, and which the user's shell must not take
+/// back.
 ///
 /// The editor's data, cache, state and temp directories stay in the sandbox: the
 /// application cannot execute anything under the home directory until the user grants
-/// that, and language servers have to be executable. The rest - PATH above all - belongs
-/// to whoever configured the shell.
+/// that, and language servers have to be executable.
 const OWNED_VARIABLES: [&str; 8] = [
     "HOME",
     "SHELL",
@@ -45,10 +43,8 @@ const OWNED_VARIABLES: [&str; 8] = [
     "TMPDIR",
 ];
 
-/// Report one line through the host's logger.
-///
-/// These lines are written before the editor installs its own sink, so the logger the
-/// host passed in is the only one that reaches hilog.
+/// Report one line through the host's logger: these lines are written before the editor
+/// installs its own sink, so it is the only one that reaches hilog.
 fn host_log(log: LogFn, text: &str) {
     if let Ok(line) = std::ffi::CString::new(format!("{text}\n")) {
         log(line.as_ptr());
@@ -60,16 +56,14 @@ const SHELL_ENVIRONMENT_TIMEOUT: std::time::Duration = std::time::Duration::from
 
 /// rust 阶段输入内容的指纹，构建脚本算好交过来。
 ///
-/// 宿主用它判断"装的库与当前源码是否一致"，条件只看这些文件的内容：与 git HEAD 无关，
-/// 所以只改文档或只改宿主时，库与指纹仍然一致。
+/// 宿主用它判断装的库与当前源码是否一致，只看这些文件的内容，与 git HEAD 无关。
 const RUST_FINGERPRINT: &str = match option_env!("OHOS_RUST_FP") {
     Some(value) => value,
     None => "unknown",
 };
 
-/// 收掉采环境时起的那个 shell，返回一句能记进日志的结论。
-///
-/// 杀一个已经退出的子进程是 ESRCH，那不是失败，所以这里按"它是否还活着"决定措辞。
+/// 收掉采环境时起的那个 shell，返回一句能记进日志的结论。杀一个已经退出的子进程是
+/// ESRCH，不算失败。
 fn stop(child: &mut std::process::Child) -> String {
     match child.kill() {
         Ok(()) => "stopped the shell that was still running".to_string(),
@@ -79,23 +73,20 @@ fn stop(child: &mut std::process::Child) -> String {
 
 /// Take the environment the user's own shell produces.
 ///
-/// An interactive shell sources the files they configured; running one and reading back
-/// what it reports is how the editor learns the PATH and the variables those files build,
-/// including whatever they installed under their home directory. A shell that hangs or
-/// writes nothing usable leaves the environment as it was - the editor still runs, just
-/// with the environment the platform gave it.
+/// Running an interactive shell and reading back what it reports is how the editor learns
+/// the PATH and the variables the startup files build. A shell that hangs leaves the
+/// environment as it was.
 #[allow(
     clippy::disallowed_methods,
     reason = "runs before any GPUI executor exists; the capture completes synchronously"
 )]
 fn adopt_user_shell_environment(shell: &str, log: LogFn) {
     let started = std::time::Instant::now();
-    // The marker separates the environment from anything the startup files print; the
-    // answer is everything after the last one.
+    // The marker separates the environment from anything the startup files print.
     const MARKER: &str = "__zed_env_below__";
     let mut command = std::process::Command::new(shell);
     command
-        // 与上游的 login shell 语义对齐：-l 覆盖 zprofile/zlogin，-i 覆盖 zshrc。
+        // 与上游的 login shell 语义一致：-l 覆盖 zprofile/zlogin，-i 覆盖 zshrc。
         .arg("-l")
         .arg("-i")
         .arg("-c")
@@ -174,8 +165,8 @@ fn adopt_user_shell_environment(shell: &str, log: LogFn) {
         if name.is_empty() || OWNED_VARIABLES.contains(&name) {
             continue;
         }
-        // SAFETY: this runs before the editor starts any thread, so no other thread
-        // reads the environment while it changes.
+        // SAFETY: this runs before the editor starts any thread, so nothing else reads the
+        // environment while it changes.
         unsafe { std::env::set_var(name, value) };
         adopted += 1;
     }
@@ -210,16 +201,14 @@ pub unsafe fn ohos_gpui_app_main(
         log,
         &format!("[zed_ohos] rust fingerprint {RUST_FINGERPRINT}"),
     );
-    // Zed resolves its data, config and log directories from HOME, which the
-    // sandbox does not define; without this every directory creation is
-    // denied and the app stops at its launch-failure dialog.
+    // Zed resolves its data, config and log directories from HOME, which the sandbox does
+    // not define; without this every directory creation is denied and the app stops at its
+    // launch-failure dialog.
     // SAFETY: called before any other thread exists.
     unsafe {
-        // HOME points at the user's own directory rather than the sandbox: every shell
-        // and tool the editor starts reads ~/.local/bin and friends out of it, so a
-        // sandbox HOME left those installations invisible inside the terminal. What must
-        // stay in the sandbox is pinned to explicit XDG paths right below, because only
-        // there can this application execute and write what it installs.
+        // HOME points at the user's own directory rather than the sandbox: every shell and
+        // tool the editor starts reads ~/.local/bin and friends out of it. What must stay in
+        // the sandbox is pinned to explicit XDG paths right below.
         let sandbox = Path::new("/data/storage/el2/base/haps/entry/files");
         let user_home = Path::new("/storage/Users/currentUser");
         std::env::set_var("HOME", user_home);
@@ -238,15 +227,10 @@ pub unsafe fn ohos_gpui_app_main(
                 }
             }
         }
-        // The terminal backend takes the shell and the user name from the
-        // environment and falls back to the passwd database, which holds no
-        // entry for an application uid (getpwuid_r answers "not found"), and
-        // which names /bin/false as the shell of every account it does hold;
-        // without a shell in the environment no terminal can be started.
-        //
-        // The device ships a full zsh at /system/usr/bin/zsh - it is what the system
-        // terminal runs and carries the same sh_exec label as /system/bin/sh, while
-        // that sh is toybox's stripped down POSIX shell that reads no rc file at all.
+        // The terminal backend falls back to the passwd database for the shell, which holds
+        // no entry for an application uid (getpwuid_r answers "not found") and names
+        // /bin/false as the shell of every account it does hold; without a shell in the
+        // environment no terminal can be started.
         std::env::set_var("SHELL", system_shell());
         // zsh reads ZDOTDIR before HOME, so naming the user's directory here is what
         // makes the .zshrc they configured in the system terminal apply to the terminal
@@ -254,39 +238,32 @@ pub unsafe fn ohos_gpui_app_main(
         if user_home.is_dir() {
             std::env::set_var("ZDOTDIR", user_home);
         }
-        // Settings belong where the user can reach them: the configuration directory
-        // points at their home, so settings.json, keymap.json, tasks and themes are the
-        // same files the terminal shows. Data, cache and state stay in the sandbox -
-        // language servers install there, and nothing under the home directory can be
-        // executed by this application.
+        // Settings belong where the user can reach them, so the configuration directory
+        // points at their home. Data, cache and state stay in the sandbox: language servers
+        // install there.
         let user_config = user_home.join(".config");
         if user_config.is_dir() {
             std::env::set_var("XDG_CONFIG_HOME", user_config);
         }
-        // Everything the editor spawns looks for its tools on PATH, and the one the
-        // ability starts with carries no package manager: the git panel then asks for
-        // "git" and gets ENOENT. The user's installs live in their home, which the
-        // application may execute once that directory is granted.
+        // Everything the editor spawns looks for its tools on PATH, and the one the ability
+        // starts with carries no package manager: the git panel then asks for "git" and
+        // gets ENOENT.
         let user_bin = user_home.join(".harmonybrew/bin");
         if user_bin.is_dir() {
             let path = std::env::var("PATH").unwrap_or_default();
             std::env::set_var("PATH", format!("{}:{path}", user_bin.display()));
         }
-        // Everything else comes from the user's own shell, the way it does on the
-        // platforms this editor was written for: no login shell exists here, so the
-        // shell is named outright and told where the startup files are, and it reports
-        // the environment those files produce. Child processes start needing it within a
-        // second of launch - the git panel and the language servers look for their tools
-        // on PATH - so the capture is bounded and runs before any of them.
+        // Everything else comes from the user's own shell: no login shell exists here, so
+        // the shell is named outright and told where the startup files are. Child processes
+        // need the result within a second of launch, so the capture is bounded.
         adopt_user_shell_environment(system_shell(), log);
-        // This git reads no home configuration file, so the only way to tell it that
-        // the repositories under the user's home are fine to touch is the environment,
-        // which every child the editor spawns inherits.
+        // This git reads no home configuration file, so the environment is the only way to
+        // tell it that the repositories under the user's home are fine to touch.
         std::env::set_var("GIT_CONFIG_COUNT", "1");
         std::env::set_var("GIT_CONFIG_KEY_0", "safe.directory");
         std::env::set_var("GIT_CONFIG_VALUE_0", "*");
-        // The backend reads the user name with env::var, which fails on a value
-        // that is not valid UTF-8 as well as on an absent one.
+        // The backend reads the user name with env::var, which fails on a value that is not
+        // valid UTF-8 as well as on an absent one.
         if std::env::var("USER").is_err() {
             std::env::set_var("USER", libc::getuid().to_string());
         }
@@ -299,12 +276,11 @@ pub unsafe fn ohos_gpui_app_main(
 
 /// Let the filesystem wrapper reach picked documents through the host.
 ///
-/// The picker hands back `file://docs` URIs and descriptors instead of paths the
-/// sandbox can open, so `fs::OhosFs` forwards tagged paths to these entry
-/// points and leaves every other path to the real filesystem.
+/// The picker hands back `file://docs` URIs and descriptors instead of paths the sandbox
+/// can open; `fs::OhosFs` forwards tagged paths here and leaves the rest to the real
+/// filesystem.
 fn install_filesystem_bridge() {
-    // These hop to the UI thread internally, because the host bridge enters the
-    // ArkUI JavaScript VM.
+    // These hop to the UI thread internally: the host bridge enters the ArkUI JavaScript VM.
     fs::set_ohos_fs_bridge(fs::OhosFsBridge {
         list_dir: gpui_ohos::list_picked_dir_async,
         open_file: gpui_ohos::open_picked_file_async,

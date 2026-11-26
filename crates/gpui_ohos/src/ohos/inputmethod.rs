@@ -1,9 +1,8 @@
 //! OHOS input-method bridge (native C API).
 //!
-//! The IME drives a TextEditorProxy from a non-UI thread, so callbacks only
-//! enqueue commands or read a cursor-context snapshot; OhosPlatform::tick
-//! drains the queue on the UI thread and pushes text/selection updates back to
-//! the input method, which is what makes it enter composing mode.
+//! The IME drives a TextEditorProxy from a non-UI thread, so callbacks only enqueue
+//! commands or read a cursor-context snapshot; the platform thread drains the queue and
+//! pushes text/selection updates back, which is what makes it enter composing mode.
 
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
@@ -19,8 +18,7 @@ const RTLD_NOW: c_int = 2;
 /// 输入法交下来的一个编辑动作。
 ///
 /// 每一条都直接对应编辑器要执行的一件事，没有「这次归属谁」的判断：输入法组字时自己
-/// 消化按键，不组字时才把这些交出来。参照 Qt 的 QOhosInputContext，它的每个代理回调
-/// 也是这样一对一映射。
+/// 消化按键，不组字时才把这些交出来，与 Qt 的 QOhosInputContext 一样一对一映射。
 pub(crate) enum ImeCommand {
     /// 提交一段最终文本。
     Commit(String),
@@ -41,10 +39,8 @@ pub(crate) enum ImeCommand {
 static ATTACHED: Mutex<bool> = Mutex::new(false);
 /// What the input method is doing, and for which window.
 ///
-/// One client serves the whole process and the system binds it to whichever window
-/// holds focus, so "asked for" and "showing" are genuinely different states: a
-/// request made while another window had focus cannot be served until its own
-/// window is focused, which is what the retry below waits for.
+/// One client serves the whole process and the system binds it to whichever window holds
+/// focus, so a request made while another window had focus waits for that window's focus.
 #[derive(Clone, PartialEq)]
 enum ImeSession {
     /// Nobody asked, or the window that had is gone.
@@ -65,10 +61,8 @@ impl ImeSession {
         }
     }
 
-    /// 这个会话服务的输入目标。
-    ///
-    /// 只有窗口与焦点代数都相同才算同一个目标：换了标签页之后窗口不变、代数变了，
-    /// 那是另一个输入目标，它的候选窗与绑定都不能沿用。
+    /// 这个会话服务的输入目标。只有窗口与焦点代数都相同才算同一个目标：换标签页之后
+    /// 窗口不变、代数变了，候选窗与绑定都不能沿用。
     fn target(&self) -> Option<(&str, u64)> {
         match self {
             ImeSession::Idle => None,
@@ -81,18 +75,14 @@ impl ImeSession {
         }
     }
 }
-/// Frames left before the next attempt, so a refusal is retried without asking
-/// (and logging) on every single frame.
+/// Frames left before the next attempt, so a refusal is not retried on every frame.
 static RETRY_IN: AtomicU32 = AtomicU32::new(0);
 const RETRY_FRAMES: u32 = 30;
 /// 光标两侧的文本与它的位置，一次更新、同属一版。
 ///
-/// 这是拉取型回调唯一能读的东西。它们可能跑在输入法线程上，而文档只在平台线程上改，
-/// 所以它们不能去读编辑器，只能读这份由平台线程在每次文本、光标或选区变化后写下的
-/// 快照。
-///
-/// 三个下标都以 UTF-16 计，坐标基于 `left + right`。左右文本、光标与锚点必须同源：
-/// 分开读会让输入法拿到的文本与它的索引对不上，联想与候选词就选错位置。
+/// 拉取型回调可能跑在输入法线程上，而文档只在平台线程上改，所以它们只能读这份由平台
+/// 线程在每次文本、光标或选区变化后写下的快照。`cursor_index` 与 `anchor_index` 都以
+/// UTF-16 计，坐标基于 `left + right`，文本与两个索引必须同源。
 #[derive(Default)]
 struct TextAroundCursor {
     left: String,
@@ -169,36 +159,25 @@ unsafe extern "C" fn on_preview(
 }
 
 unsafe extern "C" fn on_finish_preview(_proxy: *mut c_void) {
-    // 结束预上屏等于把它定下来，不是把它丢掉。Qt 在这里调 commit()：缓存里有文本就
-    // 提交成正文，没有就什么都不做。
-    //
-    // 没有缓存说明这段预上屏已经被 `InsertText` 提交过——那次提交已经把缓存清掉，
-    // 这里再发一条清理会让刚写进正文的内容被抹掉。
+    // 结束预上屏等于把它定下来：缓存里有文本就提交成正文，没有就什么都不做。缓存空
+    // 说明这段预上屏已经被 `InsertText` 提交过，再发一条清理会抹掉刚写进正文的内容。
     let composing = std::mem::take(&mut *PREVIEW.lock().unwrap());
     if !composing.is_empty() {
         push(ImeCommand::Commit(composing));
     }
 }
 
-/// Fill the config the input method asks about.
-///
-/// `OH_InputMethodController_Attach` calls this once, synchronously, before it
-/// finishes binding; a later call happens whenever the input method needs the
-/// configuration again. Everything it sets belongs to the object it is handed -
-/// building a fresh config here would write into something the framework never
-/// looks at.
+/// Fill the config the input method asks about. Everything set here belongs to the
+/// object it is handed; a fresh config would never be looked at.
 unsafe extern "C" fn on_get_text_config(_proxy: *mut c_void, config: *mut c_void) {
-    // 这一行在 C 回调里直接写，不经过队列也不等下一拍：它要回答的是「框架到底有没有
-    // 问过配置」，经过任何缓冲都可能是缓冲里没有而不是没问过。
+    // 这一行在 C 回调里直接写，不经过队列：它要回答的是框架到底有没有问过配置。
     super::vk::log(&format!(
         "[gpui_ohos] ime GetTextConfig called, config={}",
         !config.is_null()
     ));
-    // 只设预上屏支持，其余全部留平台默认值。
-    //
-    // 预上屏是组字中的文字要画进编辑框的那项能力，支持它才能让输入法把拼音交过来。
-    // 输入类型与按键消费两项 Qt 都不设：它们改变的是输入法对编辑框的假设，设错会把
-    // 按键的委派策略带到另一个方向，而这条路上没有可对照的判据。
+    // 只设预上屏支持，其余全部留平台默认值：支持预上屏才能让输入法把拼音交过来。
+    // 输入类型与按键消费两项不设：它们改变输入法对编辑框的假设，设错会把按键的委派
+    // 策略带到另一个方向，而这条路上没有可对照的判据。
     // SAFETY: the framework passes a live config object, and the setter only
     // writes into it.
     unsafe {
@@ -223,7 +202,7 @@ unsafe extern "C" fn write_text_slice(number: i32, text: *mut u16, length: *mut 
         }
         return;
     };
-    // 光标两侧的文本各存一份，取尾部或头部若干单位即可，不必再算下标。
+    // 左侧取尾部、右侧取头部，下面的 count 再截一次。
     let chars: Vec<u16> = if left {
         let chars: Vec<u16> = around.left.encode_utf16().collect();
         chars[chars.len().saturating_sub(around.left.len())..].to_vec()
@@ -270,10 +249,8 @@ unsafe extern "C" fn on_get_right_text(
 
 /// The text the input method is composing right now.
 ///
-/// Pressing enter confirms that composition, and the input method reports the
-/// text only through the preview callbacks - the enter callback says nothing
-/// about it. Committing a bare newline instead made the composition vanish in a
-/// single-line field without ever being inserted.
+/// Pressing enter confirms that composition, and only the preview callbacks report the
+/// text; committing a bare newline made the composition vanish in a single-line field.
 static PREVIEW: Mutex<String> = Mutex::new(String::new());
 
 unsafe extern "C" fn on_enter_key(_proxy: *mut c_void, _kind: i32) {
@@ -297,8 +274,7 @@ unsafe extern "C" fn on_move_cursor(_proxy: *mut c_void, direction: i32) {
 
 /// Attach 成功之后立刻告诉输入法这个编辑框长什么样。
 ///
-/// 回车键的类型与文本输入的类型都取编辑器最常见的那个：多行、没有特定回车含义。
-/// 不推送的话输入法用默认值，回车键会被当成单行输入框的提交键。
+/// 文本输入的类型取多行：不推送的话输入法用默认值，回车键会被当成单行输入框的提交键。
 fn notify_configuration(proxy: *mut c_void, enter_key: i32) {
     /// IME_TEXT_INPUT_TYPE_MULTILINE
     const MULTILINE: i32 = 1;
@@ -314,8 +290,8 @@ fn notify_configuration(proxy: *mut c_void, enter_key: i32) {
 
 /// 编辑器要的确认键形态，最近一次由编辑器报上来的那个。
 ///
-/// 编辑器每一帧算一次它想要的形态并交到这里，输入法只在变化时才需要知道，所以与上一次
-/// 发出去的比，变了才推。绑定发生在任何一帧之前，那时还没有编辑器报过形态，先按未指定。
+/// 输入法只在变化时需要知道，所以与上一次发出去的比，变了才推。绑定发生在任何一帧
+/// 之前，那时还没有编辑器报过形态，先按未指定。
 static ENTER_KEY: AtomicI32 = AtomicI32::new(ENTER_KEY_UNSPECIFIED);
 
 /// IME_ENTER_KEY_UNSPECIFIED
@@ -351,9 +327,7 @@ pub(crate) fn set_enter_key(action: crate::TextInputAction) {
 /// 下一拍是否要把周围文本推一遍。
 static PUSH_CONTEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 输入法是否已经绑定。
-///
-/// 绑定着的时候，字母与中文的文本由它的提交回调负责；没有绑定时那一路不存在，只能
+/// 输入法是否已经绑定。绑定着的时候字母与中文由它的提交回调负责，没有绑定时只能靠
 /// 按键路径补投。
 pub(crate) fn is_attached() -> bool {
     PROXY.load(Ordering::Relaxed) != 0
@@ -362,7 +336,7 @@ pub(crate) fn is_attached() -> bool {
 /// 输入法是否正在组字。
 ///
 /// 判据是「输入法收了一个可打印键却还没交回文本」。预上屏缓存不能用：它要输入法调用
-/// `SetPreviewText` 才会建立，而这条输入法直接提交，从不调用，缓存永远是空的。
+/// `SetPreviewText` 才会建立，而这条输入法直接提交，缓存永远是空的。
 pub(crate) fn is_composing() -> bool {
     super::key_router::is_composing()
 }
@@ -379,8 +353,8 @@ pub(crate) fn forget_context() {
 
 /// 软键盘的可见状态变了。
 ///
-/// 它说的是面板有没有弹出来，不是「输入法是否在组字」——物理键盘场景下它可能一直不
-/// 变。所以它只用来记状态，不参与任何按键归属。
+/// 它说的是面板有没有弹出来，物理键盘场景下可能一直不变，所以只用来记状态，不参与
+/// 任何按键归属。
 unsafe extern "C" fn on_keyboard_status(_proxy: *mut c_void, status: i32) {
     /// IME_KEYBOARD_STATUS_SHOW
     const SHOW: i32 = 2;
@@ -460,16 +434,16 @@ pub(crate) fn attach() {
         let set_index: ProxySet = sym!("OH_TextEditorProxy_SetGetTextIndexAtCursorFunc", ProxySet);
         let set_private: ProxySet =
             sym!("OH_TextEditorProxy_SetReceivePrivateCommandFunc", ProxySet);
-        // Optional: an older image may not export it, and a config that omits it
-        // still binds, just without preview text.
+        // Optional: an older image may not export it, and a config that omits it still
+        // binds, just without preview text.
         let set_preview_support = dlsym(
             lib,
             CString::new("OH_TextConfig_SetPreviewTextSupport")
                 .unwrap()
                 .as_ptr(),
         );
-        // The reason travels with the options so the system knows what asked for
-        // the keyboard: a touch on a field reads differently from a keystroke.
+        // The reason travels with the options so the system knows what asked for the
+        // keyboard: a touch on a field reads differently from a keystroke.
         let options_create_with_reason = dlsym(
             lib,
             CString::new("OH_AttachOptions_CreateWithRequestKeyboardReason")
@@ -481,8 +455,8 @@ pub(crate) fn attach() {
         let detach_symbol: Detach = sym!("OH_InputMethodController_Detach", Detach);
         let show_text_input: ShowTextInput =
             sym!("OH_InputMethodProxy_ShowTextInput", ShowTextInput);
-        // Optional: older system images do not export it, and a missing hide
-        // must not abort the whole attach.
+        // Optional: older system images do not export it, and a missing hide must not
+        // abort the whole attach.
         let hide_raw = dlsym(
             lib,
             CString::new("OH_InputMethodProxy_HideKeyboard")
@@ -604,15 +578,15 @@ pub(crate) fn attach() {
             PROXY.store(proxy_out as usize, Ordering::Relaxed);
             let show_code = show_text_input(proxy_out, options);
             super::vk::log(&format!("[gpui_ohos] IME showTextInput code={show_code}"));
-            // 绑定成功之后立刻把编辑框的形态告诉输入法。它据此决定回车键长什么样、
-            // 文本框能不能换行；不问它就一直用默认值。
+            // 绑定成功之后立刻把编辑框的形态告诉输入法：它据此决定回车键长什么样、文本框
+            // 能不能换行。
             notify_configuration(proxy_out, ENTER_KEY.load(Ordering::SeqCst));
-            // 周围文本要等编辑器把第一帧的文本读出来才有，所以放到下一拍再推。
-            // 少这一推，输入法手里的上下文要等到用户第一次改动才会出现。
+            // 周围文本要等编辑器把第一帧的文本读出来才有，所以放到下一拍再推：少这一推，
+            // 输入法手里的上下文要等到用户第一次改动才会出现。
             PUSH_CONTEXT.store(true, Ordering::SeqCst);
-            // Only a client the system accepted may count as attached: it refuses
-            // while the window it would bind to is not focused yet (12800003), and
-            // remembering that refusal as success stopped every later attempt.
+            // Only a client the system accepted may count as attached: it refuses while
+            // its window is not focused yet (12800003), and remembering that refusal as
+            // success stopped every later attempt.
             *attached = true;
         }
     }
@@ -620,11 +594,9 @@ pub(crate) fn attach() {
 
 /// Re-enter the editing state so the input method accepts keys again.
 ///
-/// The IME leaves the editing state whenever its panel hides (window blur,
-/// focus moving elsewhere), and only ShowTextInput restores it. Attaching
-/// once at startup is not enough: the client must show again once the editor
-/// actually holds focus, otherwise every key is dropped with "keyEvent is not
-/// consumed by ime".
+/// The IME leaves the editing state whenever its panel hides, and only ShowTextInput
+/// restores it: attaching once at startup is not enough, or every key is dropped with
+/// "keyEvent is not consumed by ime".
 fn try_show() -> i32 {
     let proxy = PROXY.load(Ordering::Relaxed) as *mut c_void;
     let options = OPTIONS.load(Ordering::Relaxed) as *mut c_void;
@@ -637,10 +609,7 @@ fn try_show() -> i32 {
     }
 }
 
-/// Move to a new state and say so.
-///
-/// The transitions are the whole story of a session, and the ones that go wrong
-/// are the ones worth reading: a window that stays "wanted" is one the system has
+/// Move to a new state and say so: a window that stays "wanted" is one the system has
 /// not accepted yet.
 fn set_session(next: ImeSession) {
     let mut session = SESSION.lock().unwrap();
@@ -668,9 +637,8 @@ fn session() -> ImeSession {
 
 /// 一个窗口的输入目标请求输入法。
 ///
-/// `generation` 是那次请求所属的焦点代数。窗口相同但代数不同，说明焦点换到了另一个
-/// 输入目标上——切换标签页就是这种情形。旧目标的候选窗属于它自己，必须先解绑再为
-/// 新目标绑定，否则它会跟着过去。
+/// 窗口相同但代数不同说明焦点换到了另一个输入目标上。旧目标的候选窗属于它自己，必须
+/// 先解绑再为新目标绑定，否则它会跟着过去。
 pub fn show(owner: &str, generation: u64) {
     if session().target() != Some((owner, generation)) {
         end_session();
@@ -685,9 +653,8 @@ pub fn show(owner: &str, generation: u64) {
 
 /// A window's text field gave the input method up.
 ///
-/// Only the owner may end the session. A window that merely lost focus reported
-/// this as well, and hiding there ended the session of the window that had just
-/// taken focus over - the panel stayed, and everything typed went nowhere.
+/// Only the owner may end the session: a window that merely lost focus reports this too,
+/// and hiding there ended the session of the window that had just taken focus over.
 pub fn hide(owner: &str) {
     let current = session();
     if current.owner() != Some(owner) {
@@ -712,11 +679,8 @@ pub fn hide(owner: &str) {
 
 /// 解绑当前的输入法客户端。
 ///
-/// 候选窗属于它的输入目标。焦点换到另一个目标、或者一个输入目标不再需要输入法时，
-/// 只隐藏面板不够：客户端还绑在旧目标上，它的候选窗会跟着焦点过去。解绑是系统提供
-/// 的结束方式——OpenHarmony 在 `Close` 里释放通道、结束预上屏、撤掉可编辑状态。
-///
-/// 解绑之后那个 proxy 一律不再使用，无论解绑本身返回什么。
+/// 只隐藏面板不够：客户端还绑在旧目标上，候选窗会跟着焦点过去。解绑之后那个 proxy
+/// 一律不再使用，无论解绑本身返回什么。
 fn detach() {
     let proxy = PROXY.swap(0, Ordering::SeqCst) as *mut c_void;
     if proxy.is_null() {
@@ -754,11 +718,10 @@ pub(crate) fn forget(id: &str) {
 
 /// Replay a pending request once its window holds focus, and keep retrying.
 ///
-/// The system binds the client to the focused window only: asking while another
-/// window has focus answers 12800003 IME_ERR_IMCLIENT ("the edit box is not
-/// focused"), and it detaches the client whenever focus moves (12800009). The
-/// application asks exactly once per focus change, so a single refusal used to
-/// leave that window without an input method for good.
+/// The system binds the client to the focused window only: asking while another window
+/// has focus answers 12800003, and it detaches the client whenever focus moves
+/// (12800009). The application asks once per focus change, so a single refusal left that
+/// window without an input method for good.
 pub(crate) fn apply(active: Option<&str>) {
     let (owner, generation) = match session() {
         ImeSession::Wanted { owner, generation } => (owner, generation),
@@ -811,7 +774,6 @@ fn log_refusal(code: i32, owner: &str) {
 /// 一条编辑指令进主线程的有序队列。
 ///
 /// 回调本身不改文档、不碰 GPUI 实体：它可能跑在输入法线程上，而文档只在平台线程改。
-/// 把它排在队列里，与按键、文本共享同一个到达顺序。
 fn push(command: ImeCommand) {
     // 输入法交下了编辑动作，它对那个键的答复到此为止。
     super::key_router::note_ime_responded();
@@ -824,8 +786,7 @@ fn push(command: ImeCommand) {
 
 /// 一段最终文本。走与物理按键打出的字符同一条路。
 ///
-/// 提交之后缓存里的预上屏就没有意义了：它已经被这段文本取代，留着会在下一次结束时
-/// 再提交一遍。
+/// 提交之后缓存里的预上屏就没有意义了：留着会在下一次结束时再提交一遍。
 fn push_text(text: String) {
     // 输入法交回了文本，它对那个键的答复到此为止。
     super::key_router::note_ime_responded();
@@ -842,20 +803,14 @@ fn push_text(text: String) {
 
 /// 结束一个会话：清掉它的预上屏，换一代，让还在路上的回调失效。
 ///
-/// 换代是关键。输入法的回调是异步到达的，一个附着在旧窗口上的输入法可能在我们已经
-/// 换到新窗口之后才把文字交回来；代际对不上，那些文字在入队后执行时被丢掉，而不会
-/// 插进用户此刻正在看的那个窗口。
+/// 回调是异步到达的，附着在旧窗口上的输入法可能在换到新窗口之后才把文字交回来；代际
+/// 对不上，那些文字在入队后执行时被丢掉。
 fn end_session() -> u64 {
-    // 未完成的预上屏先提交，再结束会话。
+    // 未完成的预上屏先提交，再结束会话：换焦点时输入法手里可能还压着一段正在组字的
+    // 拼音，直接丢掉它，用户已经打出来的几个字母就凭空消失了。
     //
-    // 换焦点时输入法手里可能还压着一段正在组字的拼音。直接丢掉它，用户已经打出来的
-    // 那几个字母就凭空消失了；提交之后它作为正文留在旧窗口里，这才是他看到的。
-    //
-    // 提交带着换代之后的代号入队，并且明确指定旧窗口。
-    //
-    // 带着旧代号入队会被执行时当成过期输入丢掉——换代发生在这次调用里，队列是在
-    // 下一拍取的，那时代号已经变了。带新代号则不会，而窗口是条目自己指定的，所以
-    // 文字仍然落在它该去的那个窗口里。
+    // 提交带着换代之后的代号入队并明确指定旧窗口：带旧代号入队会在执行时被当成过期
+    // 输入丢掉，因为换代发生在这次调用里，队列下一拍才取。
     let composing = std::mem::take(&mut *PREVIEW.lock().unwrap());
     let previous_owner = owner();
     *SESSION.lock().unwrap() = ImeSession::Idle;
@@ -875,18 +830,15 @@ fn end_session() -> u64 {
     generation
 }
 
-/// Most UTF-16 units one notification may carry, and therefore the width of the
-/// window the platform reads around the caret. The input method replaces its text
-/// with whatever it is given and rejects anything longer, so sending the whole
-/// document silently disabled composition in every larger file.
+/// Most UTF-16 units one notification may carry, and therefore the width of the window
+/// the platform reads around the caret. The input method rejects anything longer, so
+/// sending the whole document silently disabled composition in every larger file.
 pub(crate) const IME_TEXT_LIMIT: usize = 8192;
 
-/// 把焦点编辑器光标两侧的文本、光标与选区推给输入法。
+/// 把焦点编辑器光标两侧的文本、两个索引与光标矩形推给输入法。
 ///
-/// 三个量必须同源同刻：分开读会让输入法拿到的文本与它的索引对不上，联想与候选词就会
-/// 选错位置。所以这里一次写入快照，再按同一份数据发选区通知。
-///
-/// 索引全部是 UTF-16，坐标基于 `left + right`。
+/// 这五个量必须同源同刻：分开读会让输入法拿到的文本与它的索引对不上，候选词就会选错
+/// 位置。两个索引是 UTF-16，坐标基于 `left + right`。
 pub(crate) fn update_context(
     left: String,
     right: String,
@@ -953,8 +905,7 @@ pub(crate) fn update_context(
     }
 }
 
-/// Report a rejected notification without letting a repeating failure flood the
-/// log, which is what an unchanged refusal on every frame would do.
+/// Report a rejected notification without letting a repeating failure flood the log.
 fn log_notify_failure(code: i32, length: usize, caret: usize, window_start: usize) {
     static LAST_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
     if LAST_CODE.swap(code, Ordering::Relaxed) == code {

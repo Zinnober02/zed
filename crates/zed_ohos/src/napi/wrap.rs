@@ -4,9 +4,8 @@
 //! None，调用点不再逐处判 napi_status。
 //!
 //! call_js 是这条边界上调页面的唯一入口，也是 `check-napi-argv.py` 的 R3 查的那一处：
-//! 交给引擎的个数与那批值是同一个切片，"声明几个槽、告诉引擎几个"这种漂移因此不存在。
-//! 读回调参数的另一半在 glue.rs 的 dispatch 里，R2 查那一处。两处都在被扫描的 .rs 里，
-//! 规则的对象因此不会随语言一起消失。
+//! 交给引擎的个数与那批值是同一个切片。读回调参数的另一半在 glue.rs 的 dispatch 里，
+//! R2 查那一处。
 
 use std::ffi::CString;
 use std::os::raw::{c_int, c_void};
@@ -29,10 +28,7 @@ static CALLS: Calls = Calls {
     failure: RateLimit::new(CALL_FAILURE_WINDOW),
 };
 
-/// 一个时间窗口内最多放行一次。
-///
-/// 三个用限频的地方（调页面失败、宿主失败、拖动日志）共用这一份实现：它们要的都是
-/// "同一个窗口里只放一条"，各自写一遍只会让窗口长度在那几处漂移。
+/// 一个时间窗口内最多放行一次。调页面失败、宿主失败、拖动日志三处共用这一份实现。
 pub struct RateLimit {
     window: Duration,
     last: Mutex<Option<Instant>>,
@@ -48,8 +44,7 @@ impl RateLimit {
 
     pub fn allow(&self) -> bool {
         let now = Instant::now();
-        // 锁里只有一次比较与一次写入，没有会 panic 的代码；真出现了也要继续跑，而不是把
-        // 一行日志变成一次进程终止。
+        // 锁里只有一次比较与一次写入；真中毒也要继续跑，而不是把一行日志变成一次进程终止。
         let mut last = self
             .last
             .lock()
@@ -179,21 +174,19 @@ pub fn call_js(env: Env, page: ValueRaw, args: &[ValueRaw], op: i32) -> Option<V
 // ---- JavaScript 句柄 -----------------------------------------------------------
 //
 // 引用、线程安全队列与 deferred 各有一个类型，构造失败给 None。句柄的释放写在各自的
-// Drop 里，只有 deferred 例外：结算与丢弃是两件事，它的结算取走 self。
+// Drop 里，只有 deferred 例外：它的结算取走 self。
 
 /// 页面交来的那个回调函数的一份引用。
 ///
-/// 引擎的四种句柄（引用、线程安全队列、deferred、值）都是 `*mut c_void`，在类型上毫无
-/// 区别。各自包一层之后，混用其中两个是编译错误，而不是运行时的一次越界。
-///
-/// 环境随句柄一起存：释放与结算都要它在场，而句柄本来就只属于一个环境。
+/// 引擎的几种句柄都是 `*mut c_void`，各自包一层之后混用其中两个是编译错误。环境随句柄
+/// 一起存：释放与结算都要它在场。
 pub struct Reference {
     env: Env,
     raw: *mut c_void,
 }
 
 impl Reference {
-    /// 给一个值建一份引用，计数为 1。
+    /// 给一个值建一份引用，计数为 1；失败给 None。
     pub fn create(env: Env, value: ValueRaw) -> Option<Reference> {
         let mut raw: *mut c_void = std::ptr::null_mut();
         // SAFETY: env 与 value 由调用方给出，raw 是本地的一块。
@@ -215,15 +208,14 @@ impl Drop for Reference {
 // 使用，所以跨线程传递是安全的。
 unsafe impl Send for Reference {}
 
-/// 一条线程安全队列：别的线程把载荷投进来，引擎在页面自己的线程上执行回调。
-///
-/// 队列自带一份对 page 的引用：最后一个队列释放之前，页面回调不会被回收。
+/// 一条线程安全队列：别的线程把载荷投进来，引擎在页面自己的线程上执行回调。队列自带
+/// 一份对 page 的引用，最后一个队列释放之前页面回调不会被回收。
 pub struct Queue {
     raw: *mut c_void,
 }
 
 impl Queue {
-    /// 建一条队列。名字只为引擎的调试输出服务。
+    /// 建一条队列。名字只为引擎的调试输出服务，建不出来给 None。
     pub fn create(
         env: Env,
         page: ValueRaw,
@@ -285,7 +277,7 @@ impl Drop for Queue {
 // SAFETY: 见 Reference。这条队列自己就是跨线程投递的入口。
 unsafe impl Send for Queue {}
 
-/// 一个永远不会被调用的 JavaScript 函数，给关窗答复那条队列围着：队列的回调顶替它。
+/// 一个永远不会被调用的 JavaScript 函数：关窗答复那条队列的回调顶替它。
 pub fn unused_function(env: Env) -> Option<ValueRaw> {
     let mut function: ValueRaw = std::ptr::null_mut();
     // SAFETY: env 由调用方给出，function 是本地的一块。
@@ -305,15 +297,13 @@ pub fn unused_function(env: Env) -> Option<ValueRaw> {
     Some(function)
 }
 
-/// 那个函数本身：引擎永远不会执行它。
 unsafe extern "C" fn unused_close_answer(_env: Env, _info: ffi::CallbackInfo) -> ValueRaw {
     std::ptr::null_mut()
 }
 
 /// 一个 promise 的结算端。
 ///
-/// 它不实现 `Drop`：结算与丢弃是两件事，而"没有结算就丢掉"在引擎那边是一次泄漏。
-/// 谁建它谁负责用一个值结算，这一点由类型名与本模块只有一条构造路径共同保证。
+/// 它不实现 `Drop`：结算与丢弃是两件事，没有结算就丢掉在引擎那边是一次泄漏。
 pub struct Deferred {
     env: Env,
     raw: *mut c_void,
@@ -333,8 +323,8 @@ impl Deferred {
     }
 }
 
-// SAFETY: 结算端随 CloseAnswer 穿过线程安全队列，在页面自己的线程上结算。它成立的依据
-// 是引擎允许在创建它的那条线程上结算，与包着它的那把锁无关——与 Reference 不是同一条理由。
+// SAFETY: 结算端随 CloseAnswer 穿过线程安全队列，在页面自己的线程上结算；引擎允许在创建
+// 它的那条线程上结算。
 unsafe impl Send for Deferred {}
 
 /// 建一对 promise 与它的结算端。

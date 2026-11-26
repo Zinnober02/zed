@@ -1,10 +1,9 @@
 //! Bridge to the ArkTS host.
 //!
-//! The host owns the OHOS window manager, file pickers, cursor and lifecycle,
-//! so the backend talks to it through the function pointers supplied at startup:
-//! commands, questions, and the answer to a close question. Host events (focus,
-//! window status, color mode, lifecycle, picker results, query answers) arrive
-//! back through \`host_event\`.
+//! The host owns the OHOS window manager, file pickers, cursor and lifecycle, so the
+//! backend talks to it through the function pointers supplied at startup: commands,
+//! questions, and the answer to a close question. Host events arrive back through
+//! `host_event`.
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
@@ -57,8 +56,8 @@ pub(crate) mod query {
     pub const OPEN_FILE: i32 = 105;
     /// List a picked directory: [{"name": string, "is_dir": bool, "uri": string}].
     pub const LIST_DIR: i32 = 106;
-    /// The folder to restore, if the host has one. Pulled instead of pushed so
-    /// the backend cannot miss it by starting a moment late.
+    /// The folder to restore, if the host has one. Pulled, so the backend cannot miss
+    /// it by starting a moment late.
     pub const RESTORE_FOLDER: i32 = 107;
     /// Create a directory inside a picked root.
     pub const CREATE_DIR: i32 = 109;
@@ -86,18 +85,13 @@ pub(crate) mod event {
     /// The pointer entered or left a window: "<surface id>\t1" or "...\t0".
     pub const HOVER: i32 = 9;
     /// The host answers a question the backend asked: the argument is
-    /// "<request number>\t<status code>\t<JSON document>", where the number is the
-    /// one the backend chose and the third field is the whole answer as JSON --
-    /// a number, a boolean, a string, an array or an object, per the table above
-    /// `query`. It is not wrapped in a JSON string: the document is the payload.
-    /// JSON escapes tabs inside strings, so splitting the first two fields at
-    /// their tabs stays safe.
+    /// "<request number>\t<status code>\t<JSON document>", per the table above `query`.
+    /// JSON escapes tabs inside strings, so splitting the first two fields stays safe.
     pub const QUERY_ANSWER: i32 = 10;
     /// The system's heat level changed, as one of `@ohos.thermal`'s numbers.
     ///
-    /// The system API is ArkTS only, and there is no C one, so the page reports
-    /// it. The level is remembered here so `thermal_state` can answer without a
-    /// round trip to the page.
+    /// That API is ArkTS only with no C one, so the page reports it, and the level is
+    /// remembered here so `thermal_state` answers without a round trip.
     pub const THERMAL: i32 = 11;
 }
 
@@ -115,11 +109,8 @@ pub struct HostOps {
     pub begin_query: Option<unsafe extern "C" fn(i32, *const c_char, *const c_char, i32) -> i32>,
     /// The platform's answer to a close question the host asked about a window.
     pub answer_close: Option<unsafe extern "C" fn(*const c_char, bool)>,
-    /// Give up on a question by its request number.
-    ///
-    /// The host keeps what it still owes an answer for; a question the watchdog
-    /// has already released would otherwise stay recorded there for the life of
-    /// the process, and the caller is not coming back for the answer.
+    /// Give up on a question by its request number: a question the watchdog already
+    /// released would otherwise stay recorded in the host for the life of the process.
     pub forget_query: Option<unsafe extern "C" fn(i32)>,
 }
 
@@ -147,9 +138,8 @@ pub(crate) fn window_op_quiet(op: i32, arg: &str) {
     send("", op, arg);
 }
 
-/// The window and the payload travel separately: the host used to split them out
-/// of one string, and a payload that happened to contain the separator was read as
-/// a different window's command.
+/// The window and the payload travel separately: a payload that happens to contain the
+/// separator would otherwise be read as a different window's command.
 fn send(id: &str, op: i32, arg: &str) {
     let Some(ops) = OPS.get() else {
         return;
@@ -166,11 +156,9 @@ fn send(id: &str, op: i32, arg: &str) {
     unsafe { call(op, id.as_ptr(), arg.as_ptr()) };
 }
 
-/// Numbers for the questions this side asks.
-///
-/// The number, and not the position in any queue, is what matches an answer to the
-/// caller still waiting for it: the answer is produced on the host's thread, which
-/// knows nothing about who is waiting.
+/// Numbers for the questions this side asks. The number is what matches an answer to the
+/// caller still waiting: the answer is produced on the host's thread, which knows nothing
+/// about who is waiting.
 fn next_request_number() -> i32 {
     static NEXT: AtomicI32 = AtomicI32::new(0);
     loop {
@@ -181,13 +169,12 @@ fn next_request_number() -> i32 {
     }
 }
 
-/// One answer from the host: the status it gave and the text it produced.
 struct QueryAnswer {
     code: i32,
     text: String,
 }
 
-/// One question waiting for its answer, and when it stops being worth waiting for.
+/// One question waiting for its answer, and its deadline.
 struct PendingQuery {
     op: i32,
     sender: oneshot::Sender<QueryAnswer>,
@@ -203,8 +190,7 @@ struct QueryWaiters {
 
 impl QueryWaiters {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i32, PendingQuery>> {
-        // 写入者只有本文件，所以锁中毒只可能来自持锁时的 panic。这份表是一张待配对表，
-        // 取回内层值继续用比让此后每个问题都失败更接近事实。
+        // 锁中毒只可能来自持锁时的 panic，而这张表只是一张待配对表：取回内层值继续用。
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -214,11 +200,10 @@ impl QueryWaiters {
 static QUERY_WAITERS: OnceLock<QueryWaiters> = OnceLock::new();
 static QUERY_WATCHDOG: OnceLock<()> = OnceLock::new();
 
-/// 多少算"没有人回答"。
+/// 多少算「没有人回答」。
 ///
-/// 页面那一侧为一个问题只做几个文件系统调用，正常一帧之内就回；能超过这个数说明页面
-/// 根本没有在处理问题。这是兜底，正常路径上它不会醒；没有它，页面卡住的问题会让调用方
-/// 永远等下去，而且连一行日志都不留。
+/// 页面为一个问题只做几个文件系统调用，正常一帧之内就回；能超过这个数说明它根本没有
+/// 在处理问题。这是兜底：没有它，页面卡住的问题会让调用方永远等下去，连一行日志都不留。
 const QUERY_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn query_waiters() -> &'static QueryWaiters {
@@ -226,8 +211,8 @@ fn query_waiters() -> &'static QueryWaiters {
         entries: Mutex::new(HashMap::new()),
         changed: Condvar::new(),
     });
-    // 每个进程一个看门狗，第一次提问时启动。它不为单个问题注册定时器：只在最早的
-    // 截止时刻醒一次，被应答唤醒就重算，所以正常路径上它一直睡着。
+    // 每个进程一个看门狗，第一次提问时启动。它不为单个问题注册定时器，只在最早的截止
+    // 时刻醒一次，被应答唤醒就重算。
     QUERY_WATCHDOG.get_or_init(|| {
         let spawned = std::thread::Builder::new()
             .name("gpui-host-queries".to_string())
@@ -304,15 +289,6 @@ fn watch_queries(waiters: &'static QueryWaiters) {
     }
 }
 
-/// Ask the host a question and wait for its answer without holding a thread.
-///
-/// The question goes out with a number this side chose and comes back through
-/// `event::QUERY_ANSWER`, so neither thread waits for the other: the host's page
-/// answers on its own thread, and the caller is woken wherever it happens to be
-/// waiting. A question that cannot be answered still wakes its caller - refused
-/// outright, or left unanswered past `QUERY_ANSWER_TIMEOUT` where the watchdog
-/// releases it with an error and a log line - because waiting for an answer that
-/// will never come is the failure this replaced.
 /// 每个问题回答什么形状（宿主用 JSON.stringify 产生，这里按 op 取用）：
 ///
 ///   OPEN_FILE (105)        数字：picker 打开文件拿到的描述符；打不开是 null
@@ -373,9 +349,8 @@ pub(crate) async fn query(op: i32, arg: &str) -> anyhow::Result<serde_json::Valu
     }
 }
 
-/// 把应答文本按 JSON 解析。
-///
-/// 调用方只拿得到"是个错误"，所以"宿主到底回了什么形状"只能靠这一行日志。
+/// 把应答文本按 JSON 解析。调用方只拿得到「是个错误」，所以宿主回了什么形状只能靠
+/// 这一行日志。
 fn parse_answer(op: i32, text: &str) -> anyhow::Result<serde_json::Value> {
     match serde_json::from_str::<serde_json::Value>(text) {
         Ok(value) => Ok(value),
@@ -390,8 +365,7 @@ fn parse_answer(op: i32, text: &str) -> anyhow::Result<serde_json::Value> {
 
 /// 把应答拆成三段：请求号、状态码、答案的 JSON 文档。
 ///
-/// 只切前两刀：第三段是整份 JSON 文档（数字、布尔、字符串、数组或对象），JSON 里的
-/// 制表符只能写成 \u0009，所以第三段本身不含裸制表符。
+/// 只切前两刀：JSON 里的制表符只能写成 \u0009，所以第三段本身不含裸制表符。
 fn answer_fields(payload: &str) -> anyhow::Result<(i32, i32, &str)> {
     let mut fields = payload.splitn(3, '\t');
     let request = fields.next().unwrap_or_default();
@@ -412,9 +386,8 @@ fn answer_fields(payload: &str) -> anyhow::Result<(i32, i32, &str)> {
 
 /// Hand the host's answer to the caller waiting for it.
 ///
-/// 约定只有一处：宿主回送的是 "<请求号>\t<状态码>\t<JSON 文档>"，请求号与状态码是
-/// 十进制，第三段就是答案本身（见 json_answer.h）。形状按 JSON 解析留给等待者那一侧
-/// ——它知道 op，能把失败写进带 op 的日志里。
+/// 宿主回送的是 "<请求号>\t<状态码>\t<JSON 文档>"，第三段就是答案本身。形状按 JSON
+/// 解析留给等待者那一侧：它知道 op，能把失败写进带 op 的日志里。
 pub(crate) fn complete_query(payload: &str) {
     let (request, code, encoded) = match answer_fields(payload) {
         Ok(fields) => fields,
@@ -451,12 +424,9 @@ pub(crate) fn complete_query(payload: &str) {
     }
 }
 
-/// Report the platform's answer to a close question about one window.
-///
-/// The host's close handler already returned, so this settles a promise there
-/// rather than returning a value: the answer is the platform's to give and the
-/// question cannot wait for it.
 /// 告诉宿主某个问题不必再等答案。
+///
+/// 看门狗已经把调用方放开，宿主那边不撤掉这条记录就会留到进程结束。
 fn forget_query(request: i32) {
     let Some(ops) = OPS.get() else {
         return;
@@ -468,6 +438,10 @@ fn forget_query(request: i32) {
     unsafe { forget(request) };
 }
 
+/// Report the platform's answer to a close question about one window.
+///
+/// The host's close handler already returned, so this settles a promise there: the
+/// answer is the platform's to give and the question cannot wait for it.
 pub(crate) fn answer_close(id: &str, allowed: bool) {
     let Some(ops) = OPS.get() else {
         super::vk::log("[gpui_ohos] no host ops to answer a close question");
@@ -522,9 +496,9 @@ pub(crate) fn read_fd_bytes(fd: i32) -> std::io::Result<Vec<u8>> {
 
 /// Release a descriptor the host opened for a single operation.
 ///
-/// The host closes it, because the page holds the `fs.File` that opened it: a
-/// raw `close` here released the number while that object stayed alive, and the
-/// object closed whatever the process had handed the same number to afterwards.
+/// The host closes it, because the page holds the `fs.File` that opened it: a raw
+/// `close` here released the number while that object stayed alive, and the object then
+/// closed whatever the process had handed the same number to.
 pub(crate) async fn close_fd(fd: i32) -> std::io::Result<()> {
     status(query::CLOSE_FILE, fd.to_string()).await
 }
@@ -554,8 +528,8 @@ pub(crate) fn write_fd_bytes(fd: i32, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Ask the host to open a picked file read/write, returning its descriptor.
 ///
-/// 宿主回一个 JSON 数字（打不开时是 null）。不是数字就是应答坏了：留下日志，并按
-/// "打不开"交还调用方 —— 那本来就是这条询问的失败形态。
+/// 宿主回一个 JSON 数字，打不开时是 null。别的形状就是应答坏了：留下日志，并按打不开
+/// 交还调用方。
 pub(crate) async fn open_file(uri: String) -> Option<i32> {
     let value = match query(query::OPEN_FILE, &uri).await {
         Ok(value) => value,
@@ -590,8 +564,7 @@ async fn status(op: i32, arg: String) -> std::io::Result<()> {
                 Some(text) => text.to_string(),
                 None => value.to_string(),
             };
-            // 作业失败与应答坏了在这里长得一样，都只表现为"没反应"；留下 op 与原文，
-            // 两种都能查到。
+            // 作业失败与应答坏了在这里长得一样，都只表现为没反应；留下 op 与原文。
             super::vk::log(&format!("[gpui_ohos] query {op} did not succeed: {text}"));
             Err(std::io::Error::other(text))
         }
@@ -606,8 +579,7 @@ pub(crate) async fn create_dir(uri: String) -> std::io::Result<()> {
 
 /// Remove a file, or a directory when `is_dir` is set, inside a picked root.
 ///
-/// 请求的载荷是 JSON：{"is_dir": bool, "uri": string}。路径里的制表符、竖线与换行
-/// 都不再需要转义，宿主按 JSON 取字段。
+/// 请求的载荷是 JSON：{"is_dir": bool, "uri": string}。
 pub(crate) async fn remove(uri: String, is_dir: bool) -> std::io::Result<()> {
     let payload = super::json_object(vec![
         (fields::IS_DIR, serde_json::Value::Bool(is_dir)),
@@ -629,8 +601,8 @@ pub(crate) async fn rename(from: String, to: String) -> std::io::Result<()> {
 
 /// The folder the host wants restored, if any.
 ///
-/// 宿主回一个 JSON 字符串（没有就是 null）。空串与 null 都算"没有目录"；别的形状是
-/// 应答坏了，上报成错误，不再当成"没有"。
+/// 宿主回一个 JSON 字符串，没有时是 null。空串与 null 都算没有目录；别的形状是应答
+/// 坏了，上报成错误。
 pub(crate) async fn restore_folder() -> anyhow::Result<Option<String>> {
     let value = query(query::RESTORE_FOLDER, "").await?;
     if value.is_null() {
@@ -652,9 +624,8 @@ pub(crate) async fn restore_folder() -> anyhow::Result<Option<String>> {
 
 /// Ask the host to list a picked directory as (name, is_dir, uri).
 ///
-/// A failed listing is an error and not an empty one: the caller compares
-/// listings to decide what appeared and what disappeared, so an empty answer
-/// reads as every file in the directory having been deleted.
+/// A failed listing is an error and not an empty one: the caller compares listings, so an
+/// empty answer reads as every file in the directory having been deleted.
 pub(crate) async fn list_dir(uri: String) -> std::io::Result<Vec<(String, bool, String)>> {
     let value = query(query::LIST_DIR, &uri)
         .await
@@ -669,8 +640,7 @@ pub(crate) async fn list_dir(uri: String) -> std::io::Result<Vec<(String, bool, 
 }
 
 /// 列目录的应答：一个 JSON 数组，每项是 {"name": string, "is_dir": bool, "uri": string}。
-///
-/// 单独一个函数是为了能脱离宿主测：一项坏掉就整份上报，不跳过、不猜名字。
+/// 一项坏掉就整份上报，不跳过、不猜名字。
 fn parse_listing(
     uri: &str,
     value: &serde_json::Value,

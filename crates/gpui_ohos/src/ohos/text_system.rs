@@ -215,8 +215,8 @@ impl PlatformTextSystem for OhosTextSystem {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
-        // 这一次调用就是一次完整的 cosmic-text 整形（`Shaping::Advanced`）。gpui 的
-        // 行缓存命中时根本不会到这里，所以这个计数直接等于"这一帧重新整形了几行"。
+        // 这一次调用就是一次完整的 cosmic-text 整形（`Shaping::Advanced`）。gpui 的行
+        // 缓存命中时不会到这里，所以这个计数等于这一帧重新整形了几行。
         let started = std::time::Instant::now();
         let layout = self.0.write().layout_line(text, font_size, runs);
         super::frame_probe::note_text_layout(started.elapsed());
@@ -232,10 +232,8 @@ impl PlatformTextSystem for OhosTextSystem {
     }
 }
 
-/// Drop a trailing region or script suffix such as " SC" from a family name.
-///
-/// Returns the original name when there is nothing to drop, so callers can put
-/// both spellings in front of the lookup without checking first.
+/// Drop a trailing region or script suffix such as " SC" from a family name, giving the
+/// original name back when there is nothing to drop.
 fn strip_region_suffix(name: &str) -> &str {
     const SUFFIXES: [&str; 7] = [" SC", " TC", " HK", " JP", " KR", " UI", " GB"];
     for suffix in SUFFIXES {
@@ -249,10 +247,9 @@ fn strip_region_suffix(name: &str) -> &str {
 }
 /// Load the fonts the user installed through the system.
 ///
-/// Those live outside every directory the scan above can read, so the drawing
-/// library is the only thing that knows their paths. Everything here is best
-/// effort: the symbol is newer than some devices and the library may be absent,
-/// so a missing symbol means "no extra fonts", never a failure to start.
+/// Those live outside every directory the scan above can read, so the drawing library is
+/// the only thing that knows their paths. A missing symbol or library means no extra
+/// fonts, never a failure to start.
 fn load_installed_fonts(db: &mut cosmic_text::fontdb::Database) -> usize {
     #[repr(C)]
     struct DrawingString {
@@ -319,11 +316,9 @@ fn load_installed_fonts(db: &mut cosmic_text::fontdb::Database) -> usize {
 impl OhosTextSystemState {
     /// Fold a family name down to what actually identifies it.
     ///
-    /// The system fonts disagree with the settings about where the separators
-    /// go: the file FTAeroSans-Regular.ttf reports the family "FT AeroSans",
-    /// while the settings pickers offer and store it without the space. Dropping
-    /// every separator on both sides is what makes those two spellings the same
-    /// font instead of silently falling back to the default.
+    /// The system fonts disagree with the settings about separators: the file
+    /// FTAeroSans-Regular.ttf reports the family "FT AeroSans" while the settings store it
+    /// without the space, and dropping every separator makes the two spellings one font.
 
     fn normalize_family_name(name: &str) -> String {
         name.chars()
@@ -356,8 +351,8 @@ impl OhosTextSystemState {
             }
         }
 
-        // Fonts the user installed are not in any of those directories, so ask
-        // the drawing library for them before falling back to fontdb's defaults.
+        // Fonts the user installed are not in any of those directories; see
+        // load_installed_fonts.
         let installed = load_installed_fonts(db);
 
         let final_count = db.faces().count();
@@ -370,9 +365,7 @@ impl OhosTextSystemState {
             db.load_system_fonts();
         }
 
-        // One line that says whether the font picker can offer anything: how many
-        // faces and families came back, whether the system directory was even
-        // visible, and what the first families are called.
+        // One line that says whether the font picker can offer anything.
         {
             let mut families: Vec<String> = db
                 .faces()
@@ -441,10 +434,8 @@ impl OhosTextSystemState {
 
         let system_name = "HarmonyOS Sans";
         let primary_name = font_name_with_fallbacks(name, system_name);
-        // A family is often written with a region or script suffix that the font
-        // itself does not carry: the settings on this device ask for "HarmonyOS
-        // Sans SC" while the family is "HarmonyOS Sans", and without trying the
-        // trimmed spelling the request silently lands on the fallback.
+        // A family is often written with a suffix the font itself does not carry: the
+        // settings ask for "HarmonyOS Sans SC" while the family is "HarmonyOS Sans".
         let trimmed_name = strip_region_suffix(primary_name);
         let mut candidates = SmallVec::<[&str; 6]>::new();
         candidates.push(trimmed_name);
@@ -454,8 +445,8 @@ impl OhosTextSystemState {
         candidates.push("sans-serif");
         candidates.push("Noto Sans");
 
-        // What the editor actually asks for decides everything below, so report
-        // the request together with what it matched.
+        // What the editor asks for decides everything below, so report it with what it
+        // matched.
         super::vk::log(&format!(
             "[gpui_ohos] font request name={name:?} primary={primary_name:?}"
         ));
@@ -639,9 +630,8 @@ impl OhosTextSystemState {
         {
             FontId(index)
         } else {
-            // An id the database no longer knows means it changed under us. That
-            // is not a reason to take the application down: an already loaded
-            // font is reused and the caller keeps working.
+            // An id the database no longer knows means it changed under us; an already
+            // loaded font is reused.
             let Some(weight) = self.font_system.db().face(id).map(|face| face.weight) else {
                 warn!("font id {id:?} is not in the database; reusing an already loaded font");
                 return FontId(0);
@@ -674,8 +664,8 @@ impl OhosTextSystemState {
         let mut offset = 0;
         for run in font_runs {
             let loaded_font = self.loaded_font(run.font_id);
-            // The run names a font whose face is gone: skipping the run keeps the
-            // line drawable instead of panicking in the middle of layout.
+            // The run names a font whose face is gone; skipping the run keeps the line
+            // drawable.
             let Some(font) = self.font_system.db().face(loaded_font.font.id()) else {
                 warn!("face {:?} vanished; skipping a run", loaded_font.font.id());
                 continue;
@@ -717,9 +707,8 @@ impl OhosTextSystemState {
             None,
             cosmic_text::Hinting::Disabled,
         );
-        // Shaping can produce no lines at all - an empty string does - and that
-        // is no reason to take the application down: the caller gets an empty
-        // layout instead.
+        // Shaping can produce no lines at all - an empty string does - and the caller gets
+        // an empty layout instead of the application going down.
         let Some(layout) = layout_lines.first() else {
             warn!("shaped {text:?} into no lines");
             return LineLayout {

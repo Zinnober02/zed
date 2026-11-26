@@ -27,10 +27,8 @@ pub fn ohos_gpui_set_root_dir(path: *const c_char) {
 
 /// Ask the application whether this window may close.
 ///
-/// The platform has to ask before a window closes: that question is what runs
-/// the application's own close handling, which saves dirty buffers and takes the
-/// window's workspace out of the session. Closing without asking removed the
-/// window under the application's feet.
+/// That question is what runs the application's own close handling, which saves dirty
+/// buffers and takes the window's workspace out of the session.
 pub fn ohos_gpui_should_close_window(id: *const c_char) -> bool {
     gpui_ohos::should_close_window(&text(id))
 }
@@ -68,9 +66,7 @@ pub fn ohos_gpui_pointer_down(id: *const c_char, x: f32, y: f32, button: u32) {
     gpui_ohos::pointer_down(&text(id), x, y, button);
 }
 
-/// 手指在 x,y 处按住超过了长按阈值。
-///
-/// 宿主只报这件事：这份触摸在编辑器眼里算双击（选中按住处的一个词）是后端的决定。
+/// 手指在 x,y 处按住超过了长按阈值。宿主只报这件事，把它当成双击是后端的决定。
 pub fn ohos_gpui_long_press(id: *const c_char, x: f32, y: f32) {
     gpui_ohos::long_press(&text(id), x, y);
 }
@@ -83,8 +79,8 @@ pub fn ohos_gpui_pointer_move(id: *const c_char, x: f32, y: f32) {
     gpui_ohos::pointer_move(&text(id), x, y);
 }
 
-/// 带时刻的移动。两个时刻都是 CLOCK_MONOTONIC 的纳秒：设备侧由 MMI 打，到达时刻
-/// 由宿主在回调入口读。它们只用于把输入到画面的耗时切成段，缺了（0）就不打点。
+/// 带时刻的移动。两个时刻都是 CLOCK_MONOTONIC 的纳秒，只用于把输入到画面的耗时切成段，
+/// 缺了（0）就不打点。
 pub fn ohos_gpui_pointer_move_at(
     id: *const c_char,
     x: f32,

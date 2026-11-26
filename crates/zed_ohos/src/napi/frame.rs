@@ -1,10 +1,7 @@
 //! 帧泵：vsync 源、帧率范围、交互之后的立即一帧。
 //!
-//! 平台在自己的线程上画帧，宿主只负责告诉它"显示准备好了一幅"以及"用户刚动过，尽快
-//! 画一帧"。两件事都收在这里，导出层不再持有 vsync 与帧率范围。
-//!
-//! 帧率范围在 vsync 建起来之前就可能被设过（页面 bootstrap 的顺序就是这样），所以三个
-//! 值单独放在一张表里，建立 vsync 时才读一遍。
+//! 平台在自己的线程上画帧，宿主只负责告诉它显示准备好了一幅，以及用户刚动过需要尽快画
+//! 一帧。帧率范围在 vsync 建起来之前就可能被设过，所以三个值单独放在一张表里。
 
 use std::os::raw::{c_longlong, c_void};
 use std::sync::{Mutex, MutexGuard};
@@ -20,10 +17,7 @@ const NANOSECONDS_PER_SECOND: c_longlong = 1_000_000_000;
 const VSYNC_NAME: &std::ffi::CStr = c"gpui_ohos";
 const VSYNC_NAME_LENGTH: u32 = 10;
 
-/// 一个 vsync 源。
-///
-/// 句柄归这一层拥有，销毁写在 Drop 里：申请是 `create`，归还就是它的 `Drop`，中间不需要
-/// 调用点记住任何一个释放动作。
+/// 一个 vsync 源。句柄归这一层拥有，销毁写在 Drop 里。
 struct Vsync {
     raw: *mut ndk::OH_NativeVSync,
 }
@@ -107,8 +101,8 @@ fn pump() -> MutexGuard<'static, Pump> {
 
 /// 一拍 vsync。
 unsafe extern "C" fn on_vsync(_timestamp: c_longlong, _data: *mut c_void) {
-    // 长按的判定不能只在收到事件时做：手指按住不动，事件就不来。这里每拍看一眼，超时的
-    // 那些由它定成长按。放在 Tick 之前，判出来的那次长按与这一帧一起呈现。
+    // 长按的判定不能只在收到事件时做：手指按住不动，事件就不来。放在 Tick 之前，判出来
+    // 的那次长按与这一帧一起呈现。
     // SAFETY: 这个入口不收指针，也没有跨过 FFI 的借用。
     input_router::check_long_press();
     // 帧归平台线程所有；这里只说明显示已经准备好一幅。

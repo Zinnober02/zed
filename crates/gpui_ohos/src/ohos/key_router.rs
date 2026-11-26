@@ -3,12 +3,9 @@
 //! ArkUI 把一个按键分发三次，任一环消费就跳过后续：先给应用（`onKeyPreIme`），再给
 //! 输入法，最后再给应用（`onKeyEvent`）。
 //!
-//! 第一次分发必须在输入法看到按键之前定下归属，原因是数字键：非组字状态下按数字，
-//! 输入法会把按下与抬起都取走，既不回调文本也不留第三次分发的事件，事后没有可以补
-//! 救的东西。判定依据是数字在非组字时属于普通文本键，在组字时属于候选词控制键，而
-//! 组字与否由输入法的真实回调决定，不靠推断。
-//!
-//! 第三次分发只说明输入法没有消费这个按键，转给 GPUI 即可。
+//! 第一次分发必须在输入法看到按键之前定下归属，原因是数字键：非组字状态下按数字，输入
+//! 法会把按下与抬起都取走，既不回调文本也不留第三次分发的事件。判定依据是数字在非组字
+//! 时属于普通文本键，在组字时属于候选词控制键，而组字与否由输入法的真实回调决定。
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -24,14 +21,11 @@ const PLATFORM: u8 = 1 << 3;
 
 /// 键盘修饰键的状态。
 ///
-/// 按键事件到达的是 ArkUI 线程，窗口在平台线程上分派，所以这里是进程级共享的状态：
-/// 任意一侧改成线程局部，另一侧读到的就是自己的默认值。
+/// 按键事件到达的是 ArkUI 线程，窗口在平台线程上分派，所以这里是进程级共享的状态。
 static MODIFIERS: AtomicU8 = AtomicU8::new(0);
 
 thread_local! {
-    /// 被应用截走的键码。
-    ///
-    /// 一个键的按下归了应用，它的抬起也必须归应用：只放抬起过去，输入法会收到半个它
+    /// 被应用截走的键码。按下归了应用，它的抬起也必须归应用，否则输入法会收到半个它
     /// 从没见过的按键周期。
     static CAPTURED: RefCell<HashSet<i32>> = RefCell::new(HashSet::new());
     /// 已经交给 GPUI 的按下，用来判断一次抬起该不该转发。
@@ -53,8 +47,8 @@ pub(crate) fn modifiers() -> crate::Modifiers {
 
 /// 丢掉累积的修饰键状态。
 ///
-/// 焦点离开之后，按下的修饰键不会再有抬起事件送达，状态卡在按下会让此后的输入全部
-/// 被当成快捷键。
+/// 焦点离开之后，按下的修饰键不会再有抬起事件送达，状态卡在按下会让此后的输入全部被
+/// 当成快捷键。
 pub(crate) fn forget() {
     CAPTURED.with(|captured| captured.borrow_mut().clear());
     DELIVERED.with(|delivered| delivered.borrow_mut().clear());
@@ -85,8 +79,8 @@ fn update_modifiers(code: i32, down: bool) -> crate::Modifiers {
 
 /// 第一次分发。返回值表示这次事件是否被应用截走。
 ///
-/// 只有两类键在这里截走：修饰键（转发成状态变更后放行，输入法要靠它们识别自己的切换
-/// 组合）与带 Ctrl/Alt/Meta 的快捷键。其余全部放行，输入法不要的会从第三次分发回来。
+/// 只有两类键在这里截走：修饰键（转发成状态变更后放行）与带 Ctrl/Alt/Meta 的快捷键。
+/// 其余全部放行，输入法不要的会从第三次分发回来。
 pub(crate) fn pre_ime(
     window_id: &str,
     action: i32,
@@ -179,10 +173,8 @@ fn typed_character(unicode: i32) -> Option<char> {
 
 /// 输入法收走、还没交回文本的那个键。零表示没有。
 ///
-/// 组字状态没有查询接口：预上屏那条路要输入法调用 `SetPreviewText`，而这条输入法
-/// 直接提交，从不调用。能观测到的只有它按键的去向——收走的按下不会回到第三次分发，
-/// 交回的文本走提交回调。把这两件事合起来，就是「输入法欠着一个键的答复」：它收了键
-/// 却还没给出文本，说明它正在组字。
+/// 组字状态没有查询接口：预上屏那条路要输入法调用 `SetPreviewText`，而这条输入法直接
+/// 提交，从不调用。能观测到的只有按键的去向：收了键却还没给出文本，说明它正在组字。
 static EXPECTING: AtomicI32 = AtomicI32::new(0);
 
 /// 记下这个键交给了输入法，等它的答复。
@@ -218,8 +210,7 @@ fn is_decimal_digit(code: i32) -> bool {
 /// 第三次分发。收到的键直接交给 GPUI。
 ///
 /// 不判断它是命令键还是字符键，也不判断输入法是否在组字：组字中的键根本不会到这儿。
-/// 抬起只在对应的按下曾经交给过 GPUI 时才转发，孤立的抬起丢掉——它可能来自一次按下
-/// 被输入法取走的按键，据此执行任何动作都会重复。
+/// 孤立的抬起丢掉，它可能来自一次按下被输入法取走的按键。
 pub(crate) fn post_ime(window_id: &str, action: i32, code: i32, generation: u64) {
     let down = action == 0;
     let modifiers = update_modifiers(code, down);
@@ -242,8 +233,8 @@ pub(crate) fn post_ime(window_id: &str, action: i32, code: i32, generation: u64)
             down,
             code,
             modifiers,
-            // 输入法没有消费这个键，说明它不打算为此交回文本。会话不在时这是唯一的
-            // 文本来源；会话在时留给 InputText，否则字母会被插两次。
+            // 输入法没有消费这个键，说明它不打算为此交回文本。会话不在时这是唯一的文本
+            // 来源；会话在时留给 InputText，否则字母会被插两次。
             text_fallback: !super::inputmethod::is_attached(),
             typed: None,
         },

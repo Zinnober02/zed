@@ -1,10 +1,9 @@
 //! libinkstone.so 的 NAPI 层。
 //!
 //! 这个库加载时做两件事：把同目录的 liburing_shim.so 写进 LD_PRELOAD，以及向引擎登记模块。
-//! 引擎在 ArkTS 第一次 import 这个库时调 Init：先跑应答编码的自检，再登记 12 个导出。
+//! 引擎在 ArkTS 第一次 import 时调 Init：先跑应答编码的自检，再登记导出。
 //!
-//! 自检失败与导出表登记不上都就地终止进程：两种情况的线上表现都是"没反应"，而一个
-//! 只剩一半功能的进程比一个起不来的进程更难查。
+//! 自检失败与导出表登记不上都就地终止进程：两种情况的线上表现都是没反应。
 
 mod app_env;
 mod arkui;
@@ -40,8 +39,8 @@ const MODULE_NAME: &[u8] = b"inkstone\0";
 
 /// 引擎在读模块之前调它。
 unsafe extern "C" fn init(env: Env, exports: ValueRaw) -> ValueRaw {
-    // 应答的 JSON 编码是这条通道上唯一手写的一层，错了对面只会解析失败，在设备上表现
-    // 为"没反应"。编译期已经查过一遍，这里查的是真正编进库的这份代码。
+    // 应答的 JSON 编码是这条通道上唯一手写的一层，错了对面只会解析失败。编译期已经
+    // 查过一遍，这里查的是真正编进库的这份代码。
     if let Some(name) = protocol::self_test() {
         fatal::stop(
             fatal::Where::Init,
@@ -58,7 +57,6 @@ unsafe extern "C" fn init(env: Env, exports: ValueRaw) -> ValueRaw {
     exports
 }
 
-/// 模块描述：与旧 napi_module 的字段一一对应，版本 1、无标志、注册函数是 init。
 static MODULE: ffi::NapiModule = ffi::NapiModule {
     version: 1,
     flags: 0,
@@ -69,10 +67,10 @@ static MODULE: ffi::NapiModule = ffi::NapiModule {
     reserved: [std::ptr::null_mut(); 4],
 };
 
-/// 库加载时登记模块，并把后端的四件事交给 Backend。
+/// 库加载时登记模块，并把宿主表交给 Backend。
 ///
 /// 这两件事必须赶在后端加载之前：加载发生在第一个 surface 出现时，那时 Rust 侧必须已经
-/// 拿到宿主表，否则窗口操作与查询都没有去处；而在那之前，node 子进程要先带上拦截层。
+/// 拿到宿主表，否则窗口操作与查询都没有去处。
 extern "C" fn register_entry_module() {
     shim::install();
     // SAFETY: 模块描述是静态存储期的，引擎只读它。
@@ -81,8 +79,8 @@ extern "C" fn register_entry_module() {
     backend::register_host_ops(host_bridge::host_ops());
 }
 
-/// 把登记函数放进 .init_array：动态链接器加载这个库时按段里的顺序调用它们，
-/// 时机与 C++ 的 __attribute__((constructor)) 相同。
+/// 把登记函数放进 .init_array：动态链接器加载这个库时按段里的顺序调用它们，时机与 C++
+/// 的 __attribute__((constructor)) 相同。
 #[used]
 #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
 static REGISTER: extern "C" fn() = register_entry_module;

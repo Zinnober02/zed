@@ -19,6 +19,10 @@ fn main() {
             "native_vsync",
             "native_display_manager",
             "ohfileshare",
+            // 拖拽与统一数据管理的符号在这里：前者在 ace_ndk.z 里，后者单独一个库。
+            // 少了 udmf 的表现是整个库装载不起来，ArkTS 侧 import 拿到 undefined，
+            // 于是启动第一行就抛「Cannot read property ... of undefined」。
+            "udmf",
         ] {
             println!("cargo:rustc-link-lib=dylib={library}");
         }

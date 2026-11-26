@@ -1,7 +1,7 @@
 //! 把一次文件拖拽交给系统。
 //!
-//! 发起拖拽这一侧只有 C API，并且必须在拥有 ArkUI 节点的线程上调用。窗口操作正好是在
-//! 那条线程上执行的，所以这条命令在那里就地处理，不转给页面。
+//! 发起拖拽只有 C API，并且必须在拥有 ArkUI 节点的线程上调用。窗口操作正好在那条线程上
+//! 执行，所以这条命令就地处理，不转给页面。
 
 use std::ffi::CString;
 
@@ -14,9 +14,7 @@ struct Entry {
     path: String,
 }
 
-/// 解析载荷里的 `entries`。
-///
-/// 载荷由后端拼出来，形状固定，所以这里按名字读字段，不引入一个通用解析器。
+/// 解析载荷里的 `entries`。载荷由后端拼出来，形状固定，按名字读字段即可。
 fn parse(arg: &[u8]) -> Vec<Entry> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(arg) else {
         log::error(log::Component::Surface, "drag: payload is not JSON");
@@ -35,14 +33,12 @@ fn parse(arg: &[u8]) -> Vec<Entry> {
         .collect()
 }
 
-/// 一个本地路径在 UDMF 里的写法。
-///
-/// 拖拽来源给的是文件系统路径，统一数据管理要的是地址，所以补上协议头。
+/// 一个本地路径在 UDMF 里的写法：统一数据管理要的是地址，所以补上协议头。
 fn file_uri(path: &str) -> String {
     format!("file://{path}")
 }
 
-/// 往这次拖拽的数据里加一个文件。失败时已经建出来的东西就地释放，不留给调用方。
+/// 往这次拖拽的数据里加一个文件。失败时已经建出来的东西就地释放。
 ///
 /// SAFETY: 只用手上这两个对象，都由调用方持有到本函数返回之后。
 unsafe fn add_entry(data: *mut ndk::OH_UdmfData, path: &str) -> Result<(), &'static str> {
@@ -112,8 +108,7 @@ pub fn start(id: &[u8], arg: &[u8], x: f32, y: f32) {
             return;
         }
         for entry in &entries {
-            // 一条记录要么并进 data，要么在这里被释放。中间任何一步失败都走同一条
-            // 收尾，不必逐个分支各写一遍。
+            // 一条记录要么并进 data，要么在这里被释放，中间任何一步失败都走同一条收尾。
             match add_entry(data, &entry.path) {
                 Ok(()) => {}
                 Err(reason) => log::warn(
@@ -128,9 +123,8 @@ pub fn start(id: &[u8], arg: &[u8], x: f32, y: f32) {
             ndk::OH_UdmfData_Destroy(data);
             return;
         }
-        // 从 SetData 返回之后这份数据归 DragAction，系统在拖拽期间要读它。那次拖拽的
-        // 时长由用户决定，所以这一侧不再释放它——释放了系统读到的就是已经还给分配器的
-        // 那一块。
+        // 从 SetData 返回之后这份数据归 DragAction，系统在拖拽期间要读它；这一侧不再
+        // 释放，释放了系统读到的就是已经还给分配器的那一块。
         ndk::OH_ArkUI_DragAction_SetPointerId(action, 0);
         ndk::OH_ArkUI_DragAction_SetTouchPointX(action, x);
         ndk::OH_ArkUI_DragAction_SetTouchPointY(action, y);

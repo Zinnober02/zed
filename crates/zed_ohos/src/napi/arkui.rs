@@ -1,10 +1,8 @@
 //! ArkUI NDK 的调用收在这里：输入事件、节点、surface 的三件、显示。
 //!
-//! 每个函数只做两件事：把 C API 的一次查询包成一次有名字的调用，把"取不到"变成空值
-//! 或空指针，于是调用点不必逐个写 if (xxx != 0)。
-//!
-//! 句柄是裸指针，寿命由调用方（surface 那张表）持有；这一层不拥有任何句柄，所以
-//! 每个函数都是无状态的。vsync 的那几件在 frame.rs，它自己管句柄。
+//! 每个函数把 C API 的一次查询包成一次有名字的调用，把取不到变成空值或空指针，调用点
+//! 不必逐个写 if (xxx != 0)。句柄的寿命由 surface 那张表持有，这一层不拥有任何句柄，
+//! 所以每个函数都是无状态的。vsync 的那几件在 frame.rs。
 
 use std::os::raw::{c_char, c_double, c_void};
 use std::sync::OnceLock;
@@ -157,10 +155,9 @@ pub fn node_event_component(
 
 // ---- 节点 ---------------------------------------------------------------------
 
-/// 节点的 node API。取不到时给空指针，调用方据此报一次错。
+/// 节点的 node API，取不到时给空指针。
 pub fn node_api() -> *mut ndk::ArkUI_NativeNodeAPI_1 {
-    // 函数内的静态量：第一次用到时查一次，之后一直用同一个。查不到也照样记下来，
-    // 不再重试。
+    // 函数内的静态量：查不到也照样记下来，不再重试。
     static API: OnceLock<usize> = OnceLock::new();
     let address = *API.get_or_init(|| {
         let name = c"ArkUI_NativeNodeAPI_1";
@@ -191,7 +188,7 @@ unsafe fn set_attribute(
     }
 }
 
-/// 建一个节点。取不到 node API 或建不出来时给空句柄，调用方据 Valid 报一次错。
+/// 建一个节点，取不到 node API 或建不出来时给空句柄。
 pub fn node_create(
     api: *mut ndk::ArkUI_NativeNodeAPI_1,
     kind: ndk::ArkUI_NodeType,

@@ -38,10 +38,7 @@ pub use host::HostOps;
 /// 字段名就不再有三处手写。NAPI 层拼应答载荷时也用它。
 pub use protocol_fields::fields;
 
-/// 用生成的字段常量拼一份 JSON 对象文本。
-///
-/// 收一组（常量, 值），顺序原样保留：跨边界的形状由 schema 描述，这里只负责把
-/// 常量变成键。字段名因此不会在读写点再出现字面量。
+/// 用生成的字段常量拼一份 JSON 对象文本，字段名不再在读写点写成字面量。
 pub(crate) fn json_value(pairs: Vec<(&str, serde_json::Value)>) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     for (name, value) in pairs {
@@ -50,7 +47,6 @@ pub(crate) fn json_value(pairs: Vec<(&str, serde_json::Value)>) -> serde_json::V
     serde_json::Value::Object(map)
 }
 
-/// 同上，直接给出可以回送的 JSON 文本。
 pub(crate) fn json_object(pairs: Vec<(&str, serde_json::Value)>) -> String {
     json_value(pairs).to_string()
 }
@@ -61,7 +57,6 @@ pub use inputmethod::{
     preview_text as ime_preview_text,
 };
 
-/// Log a line through the host-provided hilog sink.
 pub fn log_line(message: &str) {
     vk::log(message);
 }
@@ -78,12 +73,10 @@ thread_local! {
 
 /// 应用可写入的目录，来自 ArkTS 的 filesDir。
 ///
-/// panic hook 在发生崩溃的那个线程上写 panic 记录，而这个值由 ArkUI 线程设置，
-/// 所以它必须是进程级共享的：线程局部变量在这一边写入、在另一边读出空值，
-/// 记录文件永远不会出现。
+/// panic hook 在发生崩溃的那个线程上写记录，这个值却由 ArkUI 线程设置，所以它必须
+/// 进程级共享：线程局部变量在另一边读出空值，记录文件永远不会出现。
 static ROOT_DIR: OnceLock<String> = OnceLock::new();
 
-/// Set the directory the application should browse (from ArkTS context.filesDir).
 pub fn set_root_dir(path: &str) {
     match ROOT_DIR.set(path.to_string()) {
         Ok(()) => vk::log(&format!("[gpui_ohos] root directory {path}")),
@@ -96,7 +89,6 @@ pub fn set_root_dir(path: &str) {
     }
 }
 
-/// The directory set by set_root_dir, if any.
 pub fn root_dir() -> Option<String> {
     ROOT_DIR.get().cloned()
 }
@@ -109,26 +101,20 @@ fn with_current<R>(f: impl FnOnce(&Rc<OhosPlatform>) -> R) -> Option<R> {
     CURRENT.with(|current| current.borrow().upgrade().map(|platform| f(&platform)))
 }
 
-/// Work the host asks for is handed to the thread that owns the platform. When the
-/// caller already is that thread it runs inline, which keeps the common path free
-/// of a queue and a wakeup; from any other thread it is queued and the owner is
-/// woken. The owner is whichever thread the platform was created on.
+/// Work the host asks for is handed to the thread that owns the platform; a caller
+/// already on that thread runs it inline.
 type PlatformJob = Box<dyn FnOnce(&Rc<OhosPlatform>) + Send>;
 
 /// 队列里的一件活。
 ///
-/// 移动事件单独成一类，为的是能合并：同一窗口、紧挨着排在队尾的两条移动只留最后一条。
-/// 只在"队尾那条也是同一窗口的移动"时替换，所以移动与其它作业之间的先后顺序一点没变——
-/// 按下、移动、抬起仍按到达顺序派发，被丢掉的只是中间那些位置。
-///
-/// 这是标准做法，不是给编辑器打的补丁：鼠标移动在系统那侧本来就被合过（设备 450~660 点/s
-/// 变成 90~120 次回调），平台层再合一次，只是把"一帧之内到达的几条"收敛成一帧一条。
+/// 移动事件单独成一类才能合并：只在队尾那条也是同一窗口的移动时替换，所以与其它作业的
+/// 先后顺序不变，丢掉的只是中间那些位置。
 pub(crate) enum Queued {
     Job(PlatformJob),
     Move(MoveEvent),
 }
 
-/// 一条待派发的指针移动。两个时刻与 `pointer_move_at` 收到的一样，只进探针。
+/// 一条待派发的指针移动。两个时刻只进探针，派发时用不到。
 pub(crate) struct MoveEvent {
     id: String,
     x: f32,
@@ -143,9 +129,9 @@ pub(crate) struct PlatformQueue {
 
 static PLATFORM_QUEUE: OnceLock<PlatformQueue> = OnceLock::new();
 
-/// A native window handle the host owns. The handle names a process-wide surface
-/// and the platform thread is the only thing that renders with it, so carrying it
-/// across the queue is sound. The pointer is never dereferenced here.
+/// A native window handle the host owns. The platform thread is the only thing that
+/// renders with it, so carrying it across the queue is sound; the pointer is never
+/// dereferenced here.
 #[derive(Clone, Copy)]
 pub(crate) struct NativeWindow(*mut c_void);
 
@@ -211,8 +197,8 @@ impl PlatformQueue {
     /// An empty result means the wait ran out, not that there is nothing to do:
     /// frames are driven by the host, so a quiet queue is normal.
     ///
-    /// 已经记下的帧请求同样结束等待：vsync 回调大多落在平台线程正在画帧的时候，那次
-    /// 通知没有人接，只剩这个标志，不先看它一眼就睡下会白丢一拍。
+    /// 已经记下的帧请求同样结束等待：vsync 回调大多出现在平台线程正在画帧的时候，那次通知
+    /// 没有人接，只剩这个标志。
     pub(crate) fn take(&self, timeout: Duration) -> Vec<Queued> {
         let mut queued = self
             .queued
@@ -228,19 +214,11 @@ impl PlatformQueue {
 
 /// The gate the platform's thread holds while it draws a frame.
 ///
-/// The host destroys a native window as soon as its own call returns, so that
-/// call must not return while a frame is still being presented into the window.
-/// It takes this gate once, which can only mean the frame in flight has finished;
-/// and the platform's thread, which draws only while holding it, then reads the
-/// retired list before drawing, so no frame starts on a window the host has
-/// released.
-///
-/// The wait is bounded by what the platform's thread holds the gate for: one frame
-/// while the application runs, and the whole application start while
-/// `start_platform` is inside it (starting draws too, and a window can be released
-/// as soon as it exists). That span never waits for the ArkUI thread in return -
-/// every host call the platform thread makes is a post - so the ArkUI thread's
-/// wait has an end without either side waiting for the other.
+/// The host destroys a native window as soon as its own call returns, so that call
+/// waits on this gate first: taking it means the frame in flight has finished, and
+/// the platform's thread reads the retired list before drawing, so no frame starts
+/// on a released window. The platform's thread never waits for the ArkUI thread
+/// inside that span, so the wait always ends.
 static PRESENT_GATE: Mutex<()> = Mutex::new(());
 
 /// Windows the host is about to release, waiting for the platform's thread to
@@ -248,14 +226,12 @@ static PRESENT_GATE: Mutex<()> = Mutex::new(());
 static RETIRED_SURFACES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn present_gate() -> std::sync::MutexGuard<'static, ()> {
-    // 写入者只有本文件；锁中毒只可能来自持锁时的 panic，而它保护的只是一个空值，
-    // 取回内层值继续画帧比让界面停在最后一帧更接近事实。
+    // 锁中毒只可能来自持锁时的 panic，而它保护的只是一个空值：取回内层值继续画帧。
     PRESENT_GATE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Note a window the host is releasing, for the platform's thread to apply.
 fn retire_surface(id: &str) {
     let mut retired = RETIRED_SURFACES
         .lock()
@@ -266,8 +242,7 @@ fn retire_surface(id: &str) {
     retired.push(id.to_string());
 }
 
-/// Take the windows the host has released. Called from the platform's thread
-/// inside the frame gate.
+/// Called from the platform's thread inside the frame gate.
 fn take_retired_surfaces() -> Vec<String> {
     let mut retired = RETIRED_SURFACES
         .lock()
@@ -275,7 +250,6 @@ fn take_retired_surfaces() -> Vec<String> {
     std::mem::take(&mut *retired)
 }
 
-/// Hand a job to the platform's thread without waiting for it.
 pub(crate) fn post(job: impl FnOnce(&Rc<OhosPlatform>) + Send + 'static) {
     if let Some(platform) = with_current(|platform| platform.clone()) {
         job(&platform);
@@ -297,34 +271,23 @@ fn new_platform() -> Rc<OhosPlatform> {
 /// whether a surface belongs to a running platform.
 static PLATFORM_STARTED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a frame has been asked for and not drawn yet.
 static TICK_WANTED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the application asked to quit and the host has not been told yet.
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// Panics recovered from in the platform loop since the last reported one, and the
-/// time of that report.
-///
-/// A frame that panics on every request would otherwise write a line per frame,
-/// which buries the report that says where the trouble started.
+/// time of that report. A frame that panics on every request would otherwise write a
+/// line per frame and bury the report that says where the trouble started.
 static RECOVERED_PANICS: Mutex<(u64, Option<Instant>)> = Mutex::new((0, None));
 
 /// Run one step of the platform loop so that a panic inside it cannot end the
-/// thread.
+/// thread: the thread answers every request the host makes, and letting it end takes
+/// input, window closes and frame requests with it.
 ///
-/// The thread answers every request the host makes of the platform, so letting it
-/// end takes input, window closes and frame requests with it, and the host waits
-/// for answers nobody produces. After a panic the thread only promises to keep
-/// serving the queue: the platform's state may have been left partway through an
-/// update, so the next frame can draw something that no longer matches it.
-///
-/// The step is not `UnwindSafe` - it holds `Rc` handles and `RefCell`s whose
-/// borrow flags a panic may have left marked - and `AssertUnwindSafe` accepts
-/// that, on the grounds that continuing with possibly stale state beats a window
-/// that can no longer be used or closed. The panic hook installed in
-/// `install_panic_hook` has already written the message and backtrace; this adds
-/// the step it came from.
+/// After a panic the thread only promises to keep serving the queue, since the state
+/// may have been left partway through an update. The panic hook has already written
+/// the message and backtrace; this adds the step it came from.
 fn run_platform_step(stage: &str, step: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)).is_err() {
         vk::log(&format!("[gpui_ohos] panic caught in {stage}; continuing"));
@@ -366,9 +329,9 @@ fn report_recovered_panic(stage: &str) {
     vk::log(&message);
 }
 
-/// Start the platform's own thread. Everything that touches gpui runs there, and
-/// the host only ever hands work over: a JavaScript thread dying no longer takes
-/// the frame loop, the input method session or a window's surface with it.
+/// Start the platform's own thread. Everything that touches gpui runs there, and the
+/// host only ever hands work over: a JavaScript thread dying no longer takes the
+/// frame loop or a window's surface with it.
 fn start_platform<F>(id: String, window: NativeWindow, width: u32, height: u32, boot: F) -> i32
 where
     F: FnOnce(&Rc<OhosPlatform>) + Send + 'static,
@@ -382,8 +345,7 @@ where
             platform.set_surface(&id, window.as_ptr(), width, height);
             {
                 // Starting the application draws into the surface too, and the host
-                // may release that window as soon as it exists; the frame gate is
-                // what tells the host when it is safe to.
+                // may release that window as soon as it exists.
                 let gate = present_gate();
                 boot(&platform);
                 platform.launch();
@@ -419,8 +381,8 @@ where
                             run_platform_step("a pointer move", || dispatch_move(&platform, event));
                         }
                     }
-                    // 单件自己的耗时。`jobt` 是"这一轮所有活加起来"，两者一比才知道一轮
-                    // 里平均派发了几条，也才知道每个事件真正花多少钱。
+                    // 单件自己的耗时。`jobt` 是这一轮所有活加起来，两者一比才知道一轮里
+                    // 平均派发了几条。
                     frame_probe::note_job(started.elapsed());
                 }
                 let jobs_took = jobs_started.elapsed();
@@ -433,7 +395,7 @@ where
                     run_platform_step("a frame", || tick_platform(&platform));
                     frame_took = Some(frame_started.elapsed());
                 }
-                // 帧间隔的分解。与输入探针各按一秒限频、同一秒对齐，两行对着读就能分出
+                // 帧间隔的分解。与输入探针各按一秒限频、在同一秒内，两行对着读就能分出
                 // "作业在排队"与"线程在别处"这两种看起来一样的现象。
                 frame_probe::note_iteration(gap, waited, queued, moves, jobs_took, frame_took);
                 // 分段延迟的汇总：自己按一秒限频，没有样本时一行也不打。
@@ -459,7 +421,7 @@ where
         }
     }
 }
-/// Entry point used by gpui_platform and gpui_ohos_demo.
+/// Entry point used by gpui_platform.
 ///
 /// Reuses the platform the host already attached a surface to, so an
 /// application that builds its own `Application` (Zed) ends up on the same
@@ -469,11 +431,9 @@ pub fn current_platform(_headless: bool) -> Rc<dyn Platform> {
         .unwrap_or_else(|| new_platform() as Rc<dyn Platform>)
 }
 
-/// Attach a surface, let `run_app` build and register the application on the
-/// shared platform, then launch it and start the frame loop.
 /// Route panic messages somewhere we can read them: stderr is not captured in a
-/// HAP, and the application installs its own handler while starting, so this runs
-/// again later (see `reinstall_panic_hook`) to win that race.
+/// HAP, and the application installs its own handler while starting, so the frame
+/// loop calls this again 30 ticks in to win that race.
 pub fn install_panic_hook() {
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -510,6 +470,8 @@ pub fn install_panic_hook() {
     }));
 }
 
+/// Attach a surface, let `run_app` build and register the application on the
+/// shared platform, then launch it and start the frame loop.
 pub fn run_app_on_surface<F>(
     id: &str,
     window: *mut c_void,
@@ -546,9 +508,8 @@ where
 
 /// Start a GPUI application on an XComponent surface and render the first frame.
 ///
-/// Called by the C++ host from OnSurfaceCreated. GPUI's Platform::run only
-/// records the launch callback, so we invoke it here once the surface exists;
-/// the ArkTS frame loop then drives subsequent frames through tick().
+/// GPUI's `Platform::run` only records the launch callback, so it is invoked here
+/// once the surface exists; the ArkTS frame loop then drives later frames.
 pub fn run_with_surface<F>(
     id: &str,
     window: *mut c_void,
@@ -691,15 +652,13 @@ pub fn host_event(kind: i32, arg: &str) {
     post(move |platform| platform.handle_host_event(kind, &arg));
 }
 
-/// Whether the application lets this window close. Asked by the host before it
-/// closes a window on its own.
+/// Whether the application lets this window close. Asked by the host before it closes a
+/// window on its own.
 ///
-/// The answer is not returned here: only the platform's thread may give it, and
-/// this is the host's own close handler asking, on the thread that has to keep
-/// running the windows. Waiting for the platform there was half of a wait that
-/// could only end in a timeout. The question is queued, the answer goes back
-/// through `host::answer_close`, and the return value only says whether that
-/// answer is still to come.
+/// The answer is not returned here: only the platform's thread may give it, and this is
+/// the host's own close handler asking on the thread that has to keep running the windows.
+/// The question is queued, the answer goes back through `host::answer_close`, and the
+/// return value only says whether that answer is still to come.
 pub fn should_close_window(id: &str) -> bool {
     let id = id.to_string();
     if let Some(platform) = with_current(|platform| platform.clone()) {
@@ -756,18 +715,12 @@ pub fn surface_resized(id: &str, width: u32, height: u32) {
     });
 }
 
-/// XComponent surface destroyed.
 /// The host is about to destroy a native window.
 ///
-/// The platform's thread is the only one rendering into that window, so the frame
-/// it may be drawing has to finish before the host tears the window down, which it
-/// does as soon as this returns. The window is noted for retirement first, and
-/// then the frame gate is taken once: getting it means no frame is in flight, and
-/// the platform's thread, which draws only while holding it, reads the retirement
-/// list before drawing, so it never starts a frame on a window the host has
-/// released. The wait is the frame in flight, or the rest of the application start
-/// while `start_platform` holds the gate; it is never a queue round-trip, and the
-/// platform's thread never waits for this one inside that span.
+/// The platform's thread is the only one rendering into that window, so the frame it may
+/// be drawing has to finish before the host tears the window down. The window is noted for
+/// retirement first, then the frame gate is taken once: getting it means no frame is in
+/// flight, and the platform's thread reads the retirement list before drawing.
 pub fn surface_destroyed(id: &str) {
     let id_text = id.to_string();
     // 平台线程自己报的销毁：它不在帧里（帧循环里没有销毁窗口的入口），直接应用。
@@ -827,8 +780,8 @@ mod ime_probe {
     }
 }
 
-/// One frame's work: the input method's queued commands and cursor context, then
-/// the frame itself.
+/// One frame's work: apply the retired windows, push the input method's context,
+/// then the frame itself.
 fn tick_platform(platform: &Rc<OhosPlatform>) {
     // 帧必须在这把锁里画完：宿主正拿着它去释放已经退役的窗口。拿到锁的第一件事是应用
     // 退役表，这样接下来这一帧不会画到一个宿主已经释放的窗口上。
@@ -840,8 +793,6 @@ fn tick_platform(platform: &Rc<OhosPlatform>) {
         platform.surface_destroyed(&id);
     }
     let ime_started = Instant::now();
-    // 输入法的编辑指令不再在这里整批取走：它们与按键、文本一起进同一个队列，由
-    // tick 里的 run_queued_input 按到达顺序逐条执行。这一段只保留探测计时。
     // 刚绑定成功的那一拍要把上下文推一遍：前一帧的快照还停在旧会话上，而 update_context
     // 见数据没变就不发，输入法手里于是没有文本与光标。
     if inputmethod::take_context_request() {
@@ -882,11 +833,11 @@ pub(crate) fn request_quit() {
 }
 
 /// A frame was asked for. Requests coalesce: the first one wakes the loop and the
-/// loop draws once for all of them, which is the backpressure the frame loop had.
+/// loop draws once for all of them.
 ///
-/// 已经记下的请求不再叫第二次：画一帧时 `request_frames` 会再请求下一帧，
-/// 若每次都唤醒，`take()` 见的永远是「有请求待处理」，一步也不睡，循环变成空转。
-/// 拖拽时实测一秒空转六千多轮，`gap` 掉到 25us，`wait` 为 0。
+/// 已经记下的请求不再叫第二次：画一帧时 `request_frames` 会再请求下一帧，若每次都
+/// 唤醒，`take()` 见的永远是「有请求待处理」，循环变成空转。拖拽时实测一秒空转
+/// 六千多轮。
 pub(crate) fn want_tick() {
     if TICK_WANTED.swap(true, Ordering::SeqCst) {
         return;

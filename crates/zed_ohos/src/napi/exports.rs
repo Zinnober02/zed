@@ -1,7 +1,7 @@
 //! 12 个导出，以及它们背后的调用体。
 //!
-//! 每一行只写一次导出名：JavaScript 名由 glue::js_name 从它派生（首字母小写，其余原样），
-//! 现有 ArkTS 代码按那些名字调用。表里的顺序即引擎读到的顺序，与旧导出表一致。
+//! 每一行只写一次导出名：JavaScript 名由 glue::js_name 从它派生（首字母小写，其余原样）。
+//! 表里的顺序即引擎读到的顺序。
 
 use std::ffi::CStr;
 
@@ -14,8 +14,7 @@ static EMPTY: &CStr = c"";
 
 /// 一个实参的 C 字符串。
 ///
-/// 角色表与调用体在同一条表项里，位置对不上就是表写错了；走到另一条分支时留下日志，
-/// 而不是把一个凭空的值交给导出体。
+/// 角色表与调用体在同一条表项里，位置对不上就是表写错了；走到另一条分支时留下日志。
 fn text<'a>(argument: &'a Argument, index: usize, caller: &str) -> &'a CStr {
     match argument {
         Argument::Text(value) => value,
@@ -171,7 +170,7 @@ macro_rules! export {
     };
 }
 
-/// 顺序即引擎读到的顺序，与旧导出表逐行一致。
+/// 顺序即引擎读到的顺序。
 pub static EXPORTS: &[Export] = &[
     export!(SetRootDir, &[TEXT], set_root_dir),
     export!(

@@ -1,10 +1,7 @@
 //! 登录信息的保存。
 //!
-//! 走系统的 Asset Store：它按别名存一条加密记录，取出时只给持有同一别名的调用方。
-//! 这一层只做三件事——写、读、删，别的什么都不碰。
-//!
-//! 库是动态取的：应用的 API 级别下它一定在，但把整个后端绑死在它上面没有好处，
-//! 缺了只该让凭证功能不可用，不该让应用起不来。
+//! 走系统的 Asset Store，它按别名存一条加密记录。库是动态取的：缺了只该让凭证功能不可
+//! 用，不该让应用起不来。
 
 use std::ffi::{CStr, c_int, c_void};
 use std::os::raw::c_char;
@@ -94,7 +91,10 @@ fn api() -> Option<&'static AssetApi> {
             ($name:literal, $ty:ty) => {{
                 let p = dlsym(lib, $name.as_ptr());
                 if p.is_null() {
-                    super::vk::log(concat!("[gpui_ohos] missing asset symbol: ", stringify!($name)));
+                    super::vk::log(concat!(
+                        "[gpui_ohos] missing asset symbol: ",
+                        stringify!($name)
+                    ));
                     return None;
                 }
                 std::mem::transmute::<*mut c_void, $ty>(p)
@@ -128,8 +128,8 @@ fn api() -> Option<&'static AssetApi> {
 
 /// 一条记录的身份就是地址。
 ///
-/// 读与删都只拿得到地址（`read_credentials` 与 `delete_credentials` 的入参只有它），
-/// 所以账号名不能进别名，否则按地址找不到那条记录。账号名单独存一列。
+/// 读与删都只拿得到地址（`read` 与 `delete` 的入参只有它），所以账号名不能进别名，
+/// 否则按地址找不到那条记录。账号名单独存一列。
 ///
 /// 别名最长 256 字节，超了系统直接拒。两个地址的前 256 字节相同就会互相覆盖，这一层
 /// 不做摘要：摘要要用一个跨版本稳定的算法，换算法等于换别名，此前的记录全部读不到。
@@ -217,8 +217,7 @@ pub(crate) async fn read(url: &str) -> anyhow::Result<Option<(String, Vec<u8>)>>
     }
     let mut found = None;
     if set.count > 0 {
-        // SAFETY: 索引在系统给出的条数之内。
-        let result = unsafe { set.results };
+        let result = set.results;
         // SAFETY: 同一次查询返回的结果，归属由下面那一次释放收走。
         let (password, username) = unsafe {
             (

@@ -1,10 +1,7 @@
 //! 把同目录的 liburing_shim.so 写进 LD_PRELOAD。
 //!
-//! 应用的 seccomp 策略拒绝 io_uring_setup，libuv 建事件循环时却无条件探测它，于是
-//! 应用里任何 node 脚本都会在事件循环初始化那一刻被 SIGSYS 杀掉。拦截那一层的
-//! liburing_shim.so 与 libinkstone.so 同在应用的 native 库目录里，这里从本库自己的路径
-//! 推出它的路径；LD_PRELOAD 只影响之后 exec 的子进程，应用自己不受影响，而 node 由谁
-//! 提供都经过这一层。
+//! 应用的 seccomp 策略拒绝 io_uring_setup，libuv 建事件循环时却无条件探测它，于是应用里
+//! 任何 node 脚本都会在那一刻被 SIGSYS 杀掉。LD_PRELOAD 只影响之后 exec 的子进程。
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_void;

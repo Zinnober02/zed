@@ -1,8 +1,7 @@
 //! CPU-side glyph atlas for the OHOS backend.
 //!
-//! GPUI asks the window's PlatformAtlas to place rasterized glyphs and returns
-//! an AtlasTile; the renderer later uploads the dirty regions into a Vulkan
-//! texture and draws monochrome sprites from it.
+//! GPUI asks the window's PlatformAtlas to place rasterized glyphs and gets an AtlasTile;
+//! the renderer later uploads the dirty regions into a Vulkan texture.
 
 use std::{
     borrow::Cow,
@@ -20,17 +19,14 @@ use crate::{
 
 /// Side every atlas texture starts at.
 ///
-/// A window that shows text only rarely needs more, and 2048 square costs 4 MiB
-/// as an R8 coverage mask and 16 MiB as RGBA, which a window can afford before
-/// anything has been drawn.
+/// 2048 square costs 4 MiB as an R8 coverage mask and 16 MiB as RGBA, which a window
+/// can afford before anything has been drawn.
 const ATLAS_START_DIM: u32 = 2048;
 
 /// Largest side an atlas may grow to, whatever the device allows.
 ///
-/// Growth doubles, so the sides walk 2048, 4096, 8192; a full RGBA8 8192 square
-/// is 256 MiB, and one more doubling buys space for pictures that a viewer shows
-/// scaled down anyway at four times that memory. The device's own limit is
-/// usually 8192 or above, so this is the bound that usually binds.
+/// Growth doubles, so the sides walk 2048, 4096, 8192. A full RGBA8 8192 square is
+/// 256 MiB, and one more doubling buys nothing worth four times that memory.
 const ATLAS_MAX_DIM: u32 = 8192;
 
 fn bytes_per_pixel(kind: AtlasTextureKind) -> usize {
@@ -50,17 +46,13 @@ fn image_byte_len(size: Size<DevicePixels>) -> usize {
     size.width.0 as usize * size.height.0 as usize * 4
 }
 
-/// Shrink a BGRA picture so that its longest side is `longest`, keeping the
-/// aspect ratio.
+/// Shrink a BGRA picture so that its longest side is `longest`, keeping the aspect
+/// ratio.
 ///
-/// gpui asks the atlas for a picture at the picture's own pixel size and has no
-/// way to name a smaller one, so a picture longer than the largest side the atlas
-/// can reach would never be placed and none of it would be drawn. The tile that
-/// comes back still covers the same target rectangle, because the frame maps a
-/// tile's rectangle by proportion, so only the resolution drops.
-///
-/// Each destination pixel samples the four source pixels around the centre of the
-/// source area it covers, which is bilinear interpolation.
+/// gpui asks for a picture at its own pixel size and cannot name a smaller one, so a
+/// picture longer than any atlas would never be placed. The tile still covers the same
+/// target rectangle, so only the resolution drops. Each destination pixel samples the
+/// four source pixels around the centre of the source area it covers.
 fn scale_bgra_down(
     source_size: Size<DevicePixels>,
     source: &[u8],
@@ -154,32 +146,21 @@ struct AtlasState {
     tiles_by_key: HashMap<AtlasKey, AtlasTile>,
     alloc_ids: HashMap<AtlasKey, AllocId>,
     dirty: Vec<(AtlasTextureKind, Bounds<DevicePixels>)>,
-    /// Counts presented frames, one per `take_uploads`. A tile marked with this
-    /// number was painted in the frame now being built, so its space is in use.
+    /// Counts presented frames, one per `take_uploads`; a tile marked with this number
+    /// was painted in the frame now being built.
     frame: u64,
-    /// The frame each tile was last painted in. A picture keeps its tile for as
-    /// long as it is on screen, and a picture that has left the screen is what
-    /// makes room for the next one: without that, opening a few photographs in a
-    /// row fills the atlas and the ones after them cannot be drawn at all.
+    /// The frame each tile was last painted in: a picture that has left the screen is what
+    /// makes room for the next one, or a few photographs in a row fill the atlas.
     used: HashMap<AtlasKey, u64>,
 }
 
 impl AtlasState {
-    /// Double one kind's texture until a region of `needed_size` fits, or the
-    /// limit is reached.
+    /// Double one kind's texture until a region of `needed_size` fits, or the limit is
+    /// reached, and answer whether it grew.
     ///
-    /// The rectangles the allocator already handed out keep their coordinates, so
-    /// every tile stays where it was and the pixels only have to move to the wider
-    /// stride. What the texture already held is reported dirty afterwards, because
-    /// the renderer recreates its own texture at the new size and has to be given
-    /// those pixels again; the space the growth added is empty.
-    ///
-    /// Returns whether the texture grew.
-    ///
-    /// `force` doubles it even when the region already fits its size: a region can
-    /// be small enough for the atlas and still have no free rectangle left, and the
-    /// only way past that, once the tiles that are not on screen have been given
-    /// back, is more room.
+    /// The rectangles already handed out keep their coordinates, so the pixels only move to
+    /// the wider stride, and what the texture held is reported dirty for the renderer.
+    /// `force` doubles it even when the region fits but has no free rectangle left.
     fn grow_texture(
         &mut self,
         kind_idx: usize,
@@ -240,14 +221,11 @@ impl AtlasState {
         true
     }
 
-    /// Give back the tile of this kind that has gone longest without being
-    /// painted, and answer whether there was one.
+    /// Give back the tile of this kind that has gone longest without being painted, and
+    /// answer whether there was one.
     ///
-    /// Tiles painted in the frame being built keep their space: their rectangles
-    /// are already part of that frame's geometry, and handing one of them to a new
-    /// picture would draw the new pixels where the old picture was asked for. Every
-    /// other tile in this kind is a picture that is no longer on screen, so giving
-    /// its space back costs nothing but re-decoding it if it comes back.
+    /// Tiles painted in the frame being built keep their space: their rectangles are
+    /// already part of that frame's geometry.
     fn evict_oldest(&mut self, kind_idx: usize, frame: u64) -> bool {
         let kind = self.textures[kind_idx].kind;
         let oldest = self
@@ -273,9 +251,8 @@ impl AtlasState {
 
 pub(crate) struct OhosAtlas {
     state: RefCell<AtlasState>,
-    /// Largest side the device can hold in one 2D image, as its properties report
-    /// it. Filled in once a renderer exists; until then ATLAS_MAX_DIM stands in,
-    /// which is what the device reports anyway.
+    /// Largest side the device can hold in one 2D image. Filled in once a renderer
+    /// exists; until then ATLAS_MAX_DIM stands in.
     device_limit: Cell<u32>,
 }
 
@@ -315,8 +292,7 @@ impl OhosAtlas {
         }
     }
 
-    /// Record what the device allows in one image, from the renderer that was just
-    /// created for this window's surface. Painting happens before the first
+    /// Record what the device allows in one image. Painting happens before the first
     /// renderer exists, which is why this is not a constructor argument.
     pub(crate) fn set_device_limit(&self, max_image_dimension_2d: u32) {
         if max_image_dimension_2d == 0 {
@@ -324,8 +300,7 @@ impl OhosAtlas {
             return;
         }
         if self.device_limit.get() != max_image_dimension_2d {
-            // The cap on every atlas in this window, and the number to look at when
-            // a picture is left out for want of room.
+            // The cap on every atlas in this window.
             crate::log_line(&format!(
                 "[gpui_ohos] the device allows images up to {max_image_dimension_2d}"
             ));
@@ -341,8 +316,7 @@ impl OhosAtlas {
             .max(ATLAS_START_DIM)
     }
 
-    /// Size of the CPU texture backing a kind. Each kind grows on its own, so a
-    /// window showing pictures does not enlarge the coverage mask they never use.
+    /// Size of the CPU texture backing a kind. Each kind grows on its own.
     pub(crate) fn texture_size(&self, kind: AtlasTextureKind) -> (u32, u32) {
         let state = self.state.borrow();
         let texture = &state.textures[kind as usize];
@@ -417,9 +391,8 @@ impl PlatformAtlas for OhosAtlas {
         let kind_idx = kind as usize;
         let limit = self.growth_limit();
 
-        // Only a picture can arrive longer than the largest an atlas may become; a
-        // glyph is rasterised at the size it will be drawn. Shrinking is the last
-        // resort, because it costs resolution, so the atlas grows first and this
+        // Only a picture can arrive longer than the largest an atlas may become; a glyph is
+        // rasterised at the size it will be drawn. The atlas grows first, and shrinking
         // catches only what no atlas may hold.
         let scaled = match key {
             AtlasKey::Image(_) if exceeds_limit(glyph_size, limit) => {
@@ -432,11 +405,10 @@ impl PlatformAtlas for OhosAtlas {
             None => (glyph_size, bytes.as_ref()),
         };
 
-        // Place the region, in the order that costs least: a free rectangle, then
-        // more room for a region that does not fit the current size, then the space
-        // of pictures that are no longer on screen, and only then more room for a
-        // region that fits but has none left. All of it happens here, on the insert
-        // path, so a frame never changes the size of an atlas it is drawing.
+        // Place the region in the order that costs least: a free rectangle, more room for
+        // a region that does not fit, the space of pictures no longer on screen, and only
+        // then more room for one that fits but has none left. All of it happens on the
+        // insert path, so a frame never changes the size of an atlas it is drawing.
         let frame = state.frame;
         let alloc = loop {
             if let Some(alloc) =
@@ -456,9 +428,8 @@ impl PlatformAtlas for OhosAtlas {
             break None;
         };
         let Some(alloc) = alloc else {
-            // `Window::paint_image` expects a tile and only turns an error into a
-            // log line; answering "nothing to draw" here takes the platform thread
-            // down instead of leaving the picture out of the frame.
+            // `Window::paint_image` turns an error into a log line, so answering nothing
+            // here leaves the picture out of the frame instead of taking the thread down.
             let texture = &state.textures[kind_idx];
             return Err(anyhow::anyhow!(
                 "the {:?} atlas is {}x{} and has no room left for a {}x{} region",
