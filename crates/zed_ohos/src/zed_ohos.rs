@@ -29,19 +29,20 @@ fn system_shell() -> &'static str {
 /// Variables this entry point sets for a reason, and which the user's shell must not take
 /// back.
 ///
-/// The editor's data, cache, state and temp directories stay in the sandbox: the
-/// application cannot execute anything under the home directory until the user grants
-/// that, and language servers have to be executable.
-const OWNED_VARIABLES: [&str; 8] = [
+/// The editor's cache, state and temp directories stay in the sandbox: the application
+/// cannot execute anything under the home directory until the user grants that, and
+/// language servers have to be executable.
+const OWNED_VARIABLES: [&str; 6] = [
     "HOME",
     "SHELL",
     "ZDOTDIR",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
     "XDG_STATE_HOME",
     "TMPDIR",
 ];
+
+/// The application's own storage. Everything the editor writes lives below it.
+const SANDBOX_ROOT: &str = "/data/storage/el2/base/haps/entry/files";
 
 /// Report one line through the host's logger: these lines are written before the editor
 /// installs its own sink, so it is the only one that reaches hilog.
@@ -201,24 +202,39 @@ pub unsafe fn ohos_gpui_app_main(
         log,
         &format!("[zed_ohos] rust fingerprint {RUST_FINGERPRINT}"),
     );
-    // Zed resolves its data, config and log directories from HOME, which the sandbox does
-    // not define; without this every directory creation is denied and the app stops at its
-    // launch-failure dialog.
     // SAFETY: called before any other thread exists.
     unsafe {
         // HOME points at the user's own directory rather than the sandbox: every shell and
         // tool the editor starts reads ~/.local/bin and friends out of it. What must stay in
-        // the sandbox is pinned to explicit XDG paths right below.
-        let sandbox = Path::new("/data/storage/el2/base/haps/entry/files");
+        // the sandbox is named below.
+        let sandbox = Path::new(SANDBOX_ROOT);
         let user_home = Path::new("/storage/Users/currentUser");
         std::env::set_var("HOME", user_home);
-        // The same paths those defaults resolved to while HOME was the sandbox, so the
-        // language servers already installed there keep working.
-        std::env::set_var("XDG_DATA_HOME", sandbox.join(".local/share"));
+        // One application owns one sandbox, so the editor's data and configuration sit at
+        // its root.
+        //
+        // set_custom_data_dir panics when it cannot create or resolve the directory, and
+        // this runs before the panic hook exists, so creating it here first keeps that case
+        // on the logged path below instead of leaving a blank window behind.
+        match std::fs::create_dir_all(sandbox) {
+            Ok(()) => {
+                paths::set_custom_data_dir(SANDBOX_ROOT);
+            }
+            Err(error) => host_log(
+                log,
+                &format!(
+                    "[zed_ohos] could not create {}: {error}; the editor keeps its default data directory",
+                    sandbox.display()
+                ),
+            ),
+        }
+        // The cache, state and temp directories are read from these three variables only,
+        // so the custom data directory does not move them. They hold programs this
+        // application later executes, which is why they belong to the sandbox.
         std::env::set_var("XDG_CACHE_HOME", sandbox.join(".cache"));
         std::env::set_var("XDG_STATE_HOME", sandbox.join(".local/state"));
         std::env::set_var("TMPDIR", sandbox.join(".cache/tmp"));
-        for dir in [".local/share", ".cache", ".local/state", ".cache/tmp"] {
+        for dir in [".cache", ".local/state", ".cache/tmp"] {
             let path = sandbox.join(dir);
             if let Err(error) = std::fs::create_dir_all(&path) {
                 let message = format!("[zed_ohos] could not create {}: {error}\n", path.display());
@@ -237,13 +253,6 @@ pub unsafe fn ohos_gpui_app_main(
         // in this editor as well.
         if user_home.is_dir() {
             std::env::set_var("ZDOTDIR", user_home);
-        }
-        // Settings belong where the user can reach them, so the configuration directory
-        // points at their home. Data, cache and state stay in the sandbox: language servers
-        // install there.
-        let user_config = user_home.join(".config");
-        if user_config.is_dir() {
-            std::env::set_var("XDG_CONFIG_HOME", user_config);
         }
         // Everything the editor spawns looks for its tools on PATH, and the one the ability
         // starts with carries no package manager: the git panel then asks for "git" and

@@ -23287,6 +23287,7 @@ dependencies = [
  "fs",
  "gpui_ohos",
  "libc",
+ "paths",
  "serde_json",
  "sha2",
  "zed",

@@ -339,10 +339,13 @@ async fn load_directory_shell_environment(
             .into()
     };
 
-    // OHOS runs the editor as a library inside the ability process, so there is
-    // no login shell to ask and no "zed --printenv" to run; the environment the
-    // process already has is the whole answer, and asking a shell for it only
-    // ever produced "Failed to load environment variables" in the status bar.
+    // OHOS runs the editor as a library the ability loads, and the main program of the
+    // ability process is /system/bin/appspawn (a package has no executable of its own, and
+    // this appspawn has no --printenv option). capture asks the shell to run
+    // "<current_exe> --printenv", so nothing ever prints an environment and the status bar
+    // reports "Failed to load environment variables" for every project.
+    // The user's shell already ran at start-up and its variables were adopted into this
+    // process, so that environment is the captured one.
     #[cfg(target_env = "ohos")]
     let mut envs: collections::HashMap<String, String> = {
         let mut envs: collections::HashMap<String, String> = std::env::vars().collect();
