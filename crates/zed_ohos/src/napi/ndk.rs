@@ -970,3 +970,14 @@ unsafe extern "C" {
         fileType: *const ::std::os::raw::c_char,
     ) -> ::std::os::raw::c_int;
 }
+
+// 沙箱路径转成系统认的文件 URI。自己拼出来的那一份没有属主，也没有按规则编码，
+// 接收方既认不出属主也拿不到授权。
+pub type FileManagement_ErrCode = ::std::os::raw::c_int;
+unsafe extern "C" {
+    pub fn OH_FileUri_GetUriFromPath(
+        path: *const ::std::os::raw::c_char,
+        length: u32,
+        result: *mut *mut ::std::os::raw::c_char,
+    ) -> FileManagement_ErrCode;
+}

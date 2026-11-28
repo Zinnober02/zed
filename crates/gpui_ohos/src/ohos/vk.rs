@@ -72,7 +72,7 @@ const ST_SWAPCHAIN_CREATE_INFO_KHR: u32 = 1000001000;
 const ST_PRESENT_INFO_KHR: u32 = 1000001001;
 
 const FMT_R8G8B8A8_UNORM: u32 = 37;
-const FMT_B8G8R8A8_SRGB: u32 = 50;
+const FMT_B8G8R8A8_UNORM: u32 = 44;
 const CS_SRGB_NONLINEAR: u32 = 0;
 const IMAGE_USAGE_COLOR_ATTACHMENT: u32 = 0x10;
 const SHARING_MODE_EXCLUSIVE: u32 = 0;
@@ -1148,10 +1148,11 @@ impl VkRenderer {
                 )
             };
         }
+        // 只认 UNORM：SRGB 变体会让写进去的值再被硬件编码一次，整幅画面偏亮。
         let chosen = fmts
             .iter()
             .find(|f| f.format == FMT_R8G8B8A8_UNORM)
-            .or_else(|| fmts.iter().find(|f| f.format == FMT_B8G8R8A8_SRGB))
+            .or_else(|| fmts.iter().find(|f| f.format == FMT_B8G8R8A8_UNORM))
             .copied()
             .unwrap_or(fmts[0]);
         self.format = chosen.format;
@@ -1694,7 +1695,7 @@ const IMAGE_TILING_OPTIMAL: u32 = 0;
 const IMAGE_USAGE_TRANSFER_DST: u32 = 0x0002;
 const IMAGE_USAGE_SAMPLED: u32 = 0x0004;
 const FORMAT_R8_UNORM: u32 = 9;
-const FORMAT_R8G8B8A8_UNORM: u32 = 37;
+const FORMAT_B8G8R8A8_UNORM: u32 = 44;
 const SAMPLE_COUNT_1: u32 = 1;
 const SHADER_STAGE_VERTEX: u32 = 0x1;
 const SHADER_STAGE_FRAGMENT: u32 = 0x10;
@@ -2867,11 +2868,14 @@ impl VkRenderer {
         Ok(())
     }
 
-    /// Colour images live in their own RGBA atlas: uploading them into the glyph mask
-    /// atlas scribbled over glyphs.
+    /// Colour images live in their own atlas: uploading them into the glyph mask atlas
+    /// scribbled over glyphs.
+    ///
+    /// 这张图装的是 BGRA：GPUI 解码图片时把 RGBA 换成了这个顺序，emoji 在进图集之前也换
+    /// 成它。纹理按同一个顺序声明，GPU 读到的字节就是内存里那一份。
     fn create_sprite_pipeline(&mut self, extent: u32) -> anyhow::Result<()> {
         let pipeline =
-            self.create_image_pipeline(FORMAT_R8G8B8A8_UNORM, extent, load_sprite_spirv())?;
+            self.create_image_pipeline(FORMAT_B8G8R8A8_UNORM, extent, load_sprite_spirv())?;
         self.sprites = Some(pipeline);
         Ok(())
     }

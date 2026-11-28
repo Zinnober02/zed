@@ -3,7 +3,7 @@
 //! 发起拖拽只有 C API，并且必须在拥有 ArkUI 节点的线程上调用。窗口操作正好在那条线程上
 //! 执行，所以这条命令就地处理，不转给页面。
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 
 use crate::napi::log;
 use crate::napi::ndk;
@@ -44,9 +44,28 @@ fn parse(arg: &[u8]) -> Vec<Entry> {
         .collect()
 }
 
-/// 一个本地路径在 UDMF 里的写法：统一数据管理要的是地址，所以补上协议头。
-fn file_uri(path: &str) -> String {
-    format!("file://{path}")
+/// 一个沙箱路径在 UDMF 里的写法。
+///
+/// 系统给的格式是 `file://<bundleName>/<path>`，其中路径还要按 URI 规则编码；自己拼出来
+/// 的那一份既没有属主也绕过了编码，接收方认不出它属于谁，也就不会为它建立访问授权。
+fn file_uri(path: &str) -> Option<String> {
+    let Ok(text) = CString::new(path) else {
+        return None;
+    };
+    let mut out: *mut std::os::raw::c_char = std::ptr::null_mut();
+    // SAFETY: text 活到调用结束，输出格是本地的一块，交回来的字符串归调用方释放。
+    let code =
+        unsafe { ndk::OH_FileUri_GetUriFromPath(text.as_ptr(), path.len() as u32, &mut out) };
+    if code != 0 || out.is_null() {
+        return None;
+    }
+    // SAFETY: 非空时是一段由 C 分配器给出的 NUL 结尾字符串。
+    let owned = unsafe { CStr::from_ptr(out) }
+        .to_string_lossy()
+        .into_owned();
+    // SAFETY: 同一个分配器的 free，上面那段就是它给的。
+    unsafe { libc::free(out.cast()) };
+    Some(owned)
 }
 
 /// 一个点是否落在圆角矩形里。
@@ -85,12 +104,7 @@ unsafe fn build_preview(is_dir: bool) -> *mut ndk::OH_PixelmapNative {
                 continue;
             }
             // 边缘一圈提亮，圆角处才看得出边界。
-            let edge = !inside_rounded(
-                centre_x,
-                centre_y,
-                PREVIEW_SIDE,
-                PREVIEW_RADIUS - 2.0,
-            );
+            let edge = !inside_rounded(centre_x, centre_y, PREVIEW_SIDE, PREVIEW_RADIUS - 2.0);
             let (r, g, b) = if edge {
                 (0xFFu8, 0xFFu8, 0xFFu8)
             } else {
@@ -259,7 +273,11 @@ unsafe fn add_entry(
     if record.is_null() {
         return Err("has no record");
     }
-    let Ok(text) = CString::new(file_uri(&entry.path)) else {
+    let Some(address) = file_uri(&entry.path) else {
+        unsafe { ndk::OH_UdmfRecord_Destroy(record) };
+        return Err("could not be turned into a uri");
+    };
+    let Ok(text) = CString::new(address) else {
         unsafe { ndk::OH_UdmfRecord_Destroy(record) };
         return Err("holds a NUL");
     };

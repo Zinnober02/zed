@@ -25,6 +25,8 @@ fn main() {
             "udmf",
             // 跟手图要从一块像素建 pixelmap，符号在 libpixelmap.so 里。
             "pixelmap",
+            // 沙箱路径转文件 URI 的规则在系统那一侧，符号在 libohfileuri.so 里。
+            "ohfileuri",
         ] {
             println!("cargo:rustc-link-lib=dylib={library}");
         }
