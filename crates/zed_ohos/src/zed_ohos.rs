@@ -53,7 +53,13 @@ fn host_log(log: LogFn, text: &str) {
 }
 
 /// How long the user's startup files may take before the editor gives up on them.
-const SHELL_ENVIRONMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2000);
+///
+/// Giving up costs more than the PATH tools are looked up on: HOME and SHELL are set in
+/// the same block, so every directory the editor creates afterwards ends up where the
+/// platform defaults put it. A shell that runs brew, a prompt and a TeX path takes about
+/// 400ms on an idle device and longer while the device is still settling after boot, so
+/// the limit has to leave room for that rather than cut a slow start short.
+const SHELL_ENVIRONMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
 
 /// rust 阶段输入内容的指纹，构建脚本算好交过来。
 ///
