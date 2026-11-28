@@ -848,3 +848,116 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn OH_ArkUI_StartDrag(dragAction: *mut ArkUI_DragAction) -> i32;
 }
+
+// 跟手图与拖拽结束的通知。没有跟手图时系统只记一行 shadowInfo 为空，拖拽照样开始，
+// 光标下面却没有东西跟着走；而 StartDrag 只把请求交出去，数据要等系统回过头来读，
+// 所以 DragAction 必须活到那次读取之后，结束的通知是唯一能知道读完了的地方。
+//
+// 用 `bindgen wrap_drag_extra.h --allowlist-function 'OH_ArkUI_(DragAction_SetPixelMaps|
+// DragAction_RegisterStatusListener|DragAction_UnregisterStatusListener|
+// DragAndDropInfo_GetDragStatus)' --allowlist-function
+// 'OH_Pixelmap(Native_CreatePixelmap|Native_Release|InitializationOptions_Create|
+// InitializationOptions_Release|InitializationOptions_SetWidth|InitializationOptions_SetHeight|
+// InitializationOptions_SetSrcPixelFormat|InitializationOptions_SetAlphaType)'
+// --allowlist-type 'ArkUI_DragAction|ArkUI_DragAndDropInfo|OH_PixelmapNative|
+// OH_Pixelmap_InitializationOptions|ArkUI_DragStatus|PIXEL_FORMAT|PIXELMAP_ALPHA_TYPE'
+// --blocklist-type 'ArkUI_Node|ArkUI_NodeHandle|ArkUI_Context|ArkUI_ContextHandle|
+// ArkUI_DragEvent|OH_NativeBuffer' --no-layout-tests
+// -- -I<sysroot>/usr/include --target=aarch64-linux-ohos` 生成。
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct ArkUI_DragAndDropInfo {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct OH_PixelmapNative {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct OH_Pixelmap_InitializationOptions {
+    _unused: [u8; 0],
+}
+pub type Image_ErrorCode = ::std::os::raw::c_int;
+pub const IMAGE_SUCCESS: Image_ErrorCode = 0;
+pub type ArkUI_DragStatus = ::std::os::raw::c_int;
+pub const ARKUI_DRAG_STATUS_UNKNOWN: ArkUI_DragStatus = -1;
+pub const ARKUI_DRAG_STATUS_STARTED: ArkUI_DragStatus = 0;
+pub const ARKUI_DRAG_STATUS_ENDED: ArkUI_DragStatus = 1;
+/// RGBA_8888，跟手图按这个格式给像素。
+pub const PIXEL_FORMAT_RGBA_8888: i32 = 3;
+/// 没有透明通道，跟手图是一块实心图形。
+pub const PIXELMAP_ALPHA_TYPE_OPAQUE: i32 = 1;
+unsafe extern "C" {
+    pub fn OH_ArkUI_DragAction_SetPixelMaps(
+        dragAction: *mut ArkUI_DragAction,
+        pixelmapArray: *mut *mut OH_PixelmapNative,
+        size: i32,
+    ) -> i32;
+}
+unsafe extern "C" {
+    pub fn OH_ArkUI_DragAction_RegisterStatusListener(
+        dragAction: *mut ArkUI_DragAction,
+        userData: *mut ::std::os::raw::c_void,
+        listener: ::std::option::Option<
+            unsafe extern "C" fn(
+                dragAndDropInfo: *mut ArkUI_DragAndDropInfo,
+                userData: *mut ::std::os::raw::c_void,
+            ),
+        >,
+    ) -> i32;
+}
+unsafe extern "C" {
+    pub fn OH_ArkUI_DragAction_UnregisterStatusListener(dragAction: *mut ArkUI_DragAction);
+}
+unsafe extern "C" {
+    pub fn OH_ArkUI_DragAndDropInfo_GetDragStatus(
+        dragAndDropInfo: *mut ArkUI_DragAndDropInfo,
+    ) -> ArkUI_DragStatus;
+}
+unsafe extern "C" {
+    pub fn OH_PixelmapInitializationOptions_Create(
+        options: *mut *mut OH_Pixelmap_InitializationOptions,
+    ) -> Image_ErrorCode;
+}
+unsafe extern "C" {
+    pub fn OH_PixelmapInitializationOptions_SetWidth(
+        options: *mut OH_Pixelmap_InitializationOptions,
+        width: u32,
+    ) -> Image_ErrorCode;
+}
+unsafe extern "C" {
+    pub fn OH_PixelmapInitializationOptions_SetHeight(
+        options: *mut OH_Pixelmap_InitializationOptions,
+        height: u32,
+    ) -> Image_ErrorCode;
+}
+unsafe extern "C" {
+    pub fn OH_PixelmapInitializationOptions_SetSrcPixelFormat(
+        options: *mut OH_Pixelmap_InitializationOptions,
+        srcpixelFormat: i32,
+    ) -> Image_ErrorCode;
+}
+unsafe extern "C" {
+    pub fn OH_PixelmapInitializationOptions_SetAlphaType(
+        options: *mut OH_Pixelmap_InitializationOptions,
+        alphaType: i32,
+    ) -> Image_ErrorCode;
+}
+unsafe extern "C" {
+    pub fn OH_PixelmapInitializationOptions_Release(
+        options: *mut OH_Pixelmap_InitializationOptions,
+    ) -> Image_ErrorCode;
+}
+unsafe extern "C" {
+    pub fn OH_PixelmapNative_CreatePixelmap(
+        data: *mut u8,
+        dataLength: usize,
+        options: *mut OH_Pixelmap_InitializationOptions,
+        pixelmap: *mut *mut OH_PixelmapNative,
+    ) -> Image_ErrorCode;
+}
+unsafe extern "C" {
+    pub fn OH_PixelmapNative_Release(pixelmap: *mut OH_PixelmapNative) -> Image_ErrorCode;
+}

@@ -23,6 +23,8 @@ fn main() {
             // 少了 udmf 的表现是整个库装载不起来，ArkTS 侧 import 拿到 undefined，
             // 于是启动第一行就抛「Cannot read property ... of undefined」。
             "udmf",
+            // 跟手图要从一块像素建 pixelmap，符号在 libpixelmap.so 里。
+            "pixelmap",
         ] {
             println!("cargo:rustc-link-lib=dylib={library}");
         }

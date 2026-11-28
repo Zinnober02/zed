@@ -9,9 +9,16 @@ use crate::napi::log;
 use crate::napi::ndk;
 use crate::napi::surface;
 
+/// 跟手图的边长，单位是像素。
+const PREVIEW_SIDE: f32 = 96.0;
+
+/// 跟手图的圆角半径。
+const PREVIEW_RADIUS: f32 = 18.0;
+
 /// 一次拖拽要交给系统的文件。
 struct Entry {
     path: String,
+    is_dir: bool,
 }
 
 /// 解析载荷里的 `entries`。载荷由后端拼出来，形状固定，按名字读字段即可。
@@ -28,7 +35,11 @@ fn parse(arg: &[u8]) -> Vec<Entry> {
         .iter()
         .filter_map(|item| {
             let path = item.get("path")?.as_str()?.to_string();
-            Some(Entry { path })
+            let is_dir = item
+                .get("is_dir")
+                .and_then(|flag| flag.as_bool())
+                .unwrap_or(false);
+            Some(Entry { path, is_dir })
         })
         .collect()
 }
@@ -36,6 +47,143 @@ fn parse(arg: &[u8]) -> Vec<Entry> {
 /// 一个本地路径在 UDMF 里的写法：统一数据管理要的是地址，所以补上协议头。
 fn file_uri(path: &str) -> String {
     format!("file://{path}")
+}
+
+/// 一个点是否落在圆角矩形里。
+///
+/// 四个角各是一个半径为 `radius` 的四分之一圆，把点夹到内侧矩形的边上再比距离，
+/// 得到的就是这张圆角矩形的内部。
+fn inside_rounded(x: f32, y: f32, side: f32, radius: f32) -> bool {
+    let nearest_x = x.clamp(radius, side - radius);
+    let nearest_y = y.clamp(radius, side - radius);
+    let dx = x - nearest_x;
+    let dy = y - nearest_y;
+    dx * dx + dy * dy <= radius * radius
+}
+
+/// 造一张拖拽时跟着指针走的位图。
+///
+/// 系统拿不到这张图时只记一行 shadowInfo 为空，拖拽照样开始，用户却看不到有东西被
+/// 拖起来。图形本身不是重点，重点是它给出了跟手点的度量基准：SetTouchPointX/Y 量的
+/// 是这一点相对它的左上角。
+///
+/// 目录画成暖色，文件画成冷色，两者在拖动时一眼可辨。
+unsafe fn build_preview(is_dir: bool) -> *mut ndk::OH_PixelmapNative {
+    let side = PREVIEW_SIDE as u32;
+    let (red, green, blue) = if is_dir {
+        (0xF5u8, 0xA5u8, 0x42u8)
+    } else {
+        (0x4Fu8, 0x8Du8, 0xF7u8)
+    };
+    let mut pixels = vec![0u8; (side * side * 4) as usize];
+    for y in 0..side {
+        for x in 0..side {
+            let centre_x = x as f32 + 0.5;
+            let centre_y = y as f32 + 0.5;
+            let index = ((y * side + x) * 4) as usize;
+            if !inside_rounded(centre_x, centre_y, PREVIEW_SIDE, PREVIEW_RADIUS) {
+                continue;
+            }
+            // 边缘一圈提亮，圆角处才看得出边界。
+            let edge = !inside_rounded(
+                centre_x,
+                centre_y,
+                PREVIEW_SIDE,
+                PREVIEW_RADIUS - 2.0,
+            );
+            let (r, g, b) = if edge {
+                (0xFFu8, 0xFFu8, 0xFFu8)
+            } else {
+                (red, green, blue)
+            };
+            pixels[index] = r;
+            pixels[index + 1] = g;
+            pixels[index + 2] = b;
+            pixels[index + 3] = 0xFF;
+        }
+    }
+
+    let mut options = std::ptr::null_mut();
+    if unsafe { ndk::OH_PixelmapInitializationOptions_Create(&mut options) } != ndk::IMAGE_SUCCESS {
+        log::error(log::Component::Surface, "drag: no pixelmap options");
+        return std::ptr::null_mut();
+    }
+    let configured = unsafe {
+        ndk::OH_PixelmapInitializationOptions_SetWidth(options, side)
+            | ndk::OH_PixelmapInitializationOptions_SetHeight(options, side)
+            | ndk::OH_PixelmapInitializationOptions_SetSrcPixelFormat(
+                options,
+                ndk::PIXEL_FORMAT_RGBA_8888,
+            )
+            | ndk::OH_PixelmapInitializationOptions_SetAlphaType(
+                options,
+                ndk::PIXELMAP_ALPHA_TYPE_OPAQUE,
+            )
+    };
+    if configured != ndk::IMAGE_SUCCESS {
+        log::error(
+            log::Component::Surface,
+            "drag: the pixelmap options were refused",
+        );
+        unsafe { ndk::OH_PixelmapInitializationOptions_Release(options) };
+        return std::ptr::null_mut();
+    }
+
+    let mut preview = std::ptr::null_mut();
+    let built = unsafe {
+        ndk::OH_PixelmapNative_CreatePixelmap(
+            pixels.as_mut_ptr(),
+            pixels.len(),
+            options,
+            &mut preview,
+        )
+    };
+    // 像素已经复制进 pixelmap，这一份可以还回去。
+    unsafe { ndk::OH_PixelmapInitializationOptions_Release(options) };
+    if built != ndk::IMAGE_SUCCESS {
+        log::error(
+            log::Component::Surface,
+            &format!("drag: no preview pixelmap, code={built}"),
+        );
+        return std::ptr::null_mut();
+    }
+    preview
+}
+
+/// 一次已经交给系统、还没结束的拖拽所持有的东西。
+///
+/// StartDrag 只把请求交出去，系统过一会儿才回来读那份数据；这期间 DragAction 与它持有
+/// 的数据、还有那张跟手图都必须活着。释放放在结束通知里，那里是唯一能确定读完了的
+/// 地方。
+struct Pending {
+    action: *mut ndk::ArkUI_DragAction,
+    preview: *mut ndk::OH_PixelmapNative,
+}
+
+/// 系统通知拖拽发起或结束时进来。
+///
+/// 只有结束那一次才收尾：先解注册，再把 action 与跟手图一起还回去。这两个对象由
+/// 发起侧放进 Box 交到这里，所有权在这次回调里收回。
+unsafe extern "C" fn on_status(
+    info: *mut ndk::ArkUI_DragAndDropInfo,
+    user_data: *mut std::ffi::c_void,
+) {
+    if info.is_null() || user_data.is_null() {
+        return;
+    }
+    let status = unsafe { ndk::OH_ArkUI_DragAndDropInfo_GetDragStatus(info) };
+    if status != ndk::ARKUI_DRAG_STATUS_ENDED {
+        return;
+    }
+    let pending = unsafe { Box::from_raw(user_data as *mut Pending) };
+    unsafe {
+        ndk::OH_ArkUI_DragAction_UnregisterStatusListener(pending.action);
+        ndk::OH_ArkUI_DragAction_Dispose(pending.action);
+        if !pending.preview.is_null() {
+            ndk::OH_PixelmapNative_Release(pending.preview);
+        }
+    }
+    log::info(log::Component::Surface, "drag: ended");
 }
 
 /// 往这次拖拽的数据里加一个文件。失败时已经建出来的东西就地释放。
@@ -75,8 +223,8 @@ unsafe fn add_entry(data: *mut ndk::OH_UdmfData, path: &str) -> Result<(), &'sta
     Ok(())
 }
 
-/// 发起一次拖拽。id 指名窗口，arg 是要拖的文件与起点。
-pub fn start(id: &[u8], arg: &[u8], x: f32, y: f32) {
+/// 发起一次拖拽。id 指名窗口，arg 是要拖的文件。
+pub fn start(id: &[u8], arg: &[u8]) {
     let Ok(name) = CString::new(id) else {
         log::error(log::Component::Surface, "drag: window id holds a NUL");
         return;
@@ -125,14 +273,56 @@ pub fn start(id: &[u8], arg: &[u8], x: f32, y: f32) {
         }
         // 从 SetData 返回之后这份数据归 DragAction，系统在拖拽期间要读它；这一侧不再
         // 释放，释放了系统读到的就是已经还给分配器的那一块。
+        let preview = build_preview(entries[0].is_dir);
+        if preview.is_null() {
+            log::warn(log::Component::Surface, "drag: carrying no preview");
+        } else {
+            let mut previews = [preview];
+            if ndk::OH_ArkUI_DragAction_SetPixelMaps(action, previews.as_mut_ptr(), 1) != 0 {
+                log::warn(log::Component::Surface, "drag: the preview was refused");
+            }
+        }
+        let pending = Box::into_raw(Box::new(Pending { action, preview }));
+        let registered = ndk::OH_ArkUI_DragAction_RegisterStatusListener(
+            action,
+            pending as *mut std::ffi::c_void,
+            Some(on_status),
+        );
+        if registered != 0 {
+            // 没有结束通知就永远不会有人释放这两样东西，而一次拖拽最长也就几秒，
+            // 与其把一份没人持有的内存留到进程结束，不如这一次不起来。
+            log::error(
+                log::Component::Surface,
+                &format!("drag: no status listener, code={registered}"),
+            );
+            let pending = Box::from_raw(pending);
+            ndk::OH_ArkUI_DragAction_Dispose(pending.action);
+            if !pending.preview.is_null() {
+                ndk::OH_PixelmapNative_Release(pending.preview);
+            }
+            return;
+        }
         ndk::OH_ArkUI_DragAction_SetPointerId(action, 0);
-        ndk::OH_ArkUI_DragAction_SetTouchPointX(action, x);
-        ndk::OH_ArkUI_DragAction_SetTouchPointY(action, y);
+        // 跟手点是光标在那张图上的位置，给中心就等于让图跟着光标居中走。
+        ndk::OH_ArkUI_DragAction_SetTouchPointX(action, PREVIEW_SIDE / 2.0);
+        ndk::OH_ArkUI_DragAction_SetTouchPointY(action, PREVIEW_SIDE / 2.0);
         let code = ndk::OH_ArkUI_StartDrag(action);
         log::info(
             log::Component::Surface,
-            &format!("drag: started entries={} code={code}", entries.len()),
+            &format!(
+                "drag: started entries={} preview={} code={code}",
+                entries.len(),
+                !preview.is_null()
+            ),
         );
-        ndk::OH_ArkUI_DragAction_Dispose(action);
+        if code != 0 {
+            // 拒绝发起就不会有结束通知，注册与两组对象在这里一并收回。
+            ndk::OH_ArkUI_DragAction_UnregisterStatusListener(action);
+            let pending = Box::from_raw(pending);
+            ndk::OH_ArkUI_DragAction_Dispose(pending.action);
+            if !pending.preview.is_null() {
+                ndk::OH_PixelmapNative_Release(pending.preview);
+            }
+        }
     }
 }

@@ -300,8 +300,7 @@ unsafe extern "C" fn op_on_js(
     if call.op == DRAG_OP {
         // 发起拖拽只能在拥有 ArkUI 节点的那条线程上做，这条回调跑的正是那条线程，所以它
         // 不走页面：页面上没有能建 DragAction 的入口。
-        let (x, y) = drag_point(&call.arg);
-        crate::napi::drag::start(&call.id, &call.arg, x, y);
+        crate::napi::drag::start(&call.id, &call.arg);
         return;
     }
     if !env.is_null() && !js_callback.is_null() {
@@ -312,17 +311,6 @@ unsafe extern "C" fn op_on_js(
 
 /// 发起一次拖拽的命令号，与 `gpui_ohos::host::op::START_DRAG` 是同一个。
 const DRAG_OP: i32 = 22;
-
-/// 拖拽起点。载荷是 `{"entries": [...], "x": number, "y": number}`，系统的拖拽预览从这里
-/// 长出来。取不到就按原点：预览的位置不对，拖拽本身仍然成立。
-fn drag_point(arg: &[u8]) -> (f32, f32) {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(arg) else {
-        return (0.0, 0.0);
-    };
-    let x = value.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
-    let y = value.get("y").and_then(|y| y.as_f64()).unwrap_or(0.0) as f32;
-    (x, y)
-}
 
 /// 把一次窗口操作或查询交给页面，参数固定是 (op, id, arg)。两个文本按字节原样交过去：
 /// 载荷里真有 NUL 时页面拿到的仍是投递时那一份。
