@@ -152,18 +152,52 @@ unsafe fn build_preview(is_dir: bool) -> *mut ndk::OH_PixelmapNative {
 
 /// 一次已经交给系统、还没结束的拖拽所持有的东西。
 ///
-/// StartDrag 只把请求交出去，系统过一会儿才回来读那份数据；这期间 DragAction 与它持有
-/// 的数据、还有那张跟手图都必须活着。释放放在结束通知里，那里是唯一能确定读完了的
-/// 地方。
+/// StartDrag 只把请求交出去，系统过一会儿才回来读那份数据，读完还要拿跟手图做落入动画；
+/// 这期间 DragAction、它持有的数据与那张图都必须活着。
 struct Pending {
     action: *mut ndk::ArkUI_DragAction,
     preview: *mut ndk::OH_PixelmapNative,
 }
 
+// 结束通知不在发起拖拽的那条线程上进来，这一份要跨线程交回。
+//
+// SAFETY: 跨线程移动的只是两个地址，回调里不解引用它们，只把盒子挪进 RETIRED；真正
+// 碰这两个对象的解注册与释放都在发起拖拽的 ArkUI 线程上做，不会有两个线程同时用。
+unsafe impl Send for Pending {}
+
+/// 上一次拖拽留下的东西，等下一次拖拽开始时才收。
+///
+/// 系统没有任何回调告诉我们落入动画什么时候放完，结束通知到得太早：那一刻它还要用
+/// action 与跟手图做回落。下一次拖拽开始是唯一能确定上一份彻底没用的时刻，所以这两样
+/// 一直留到那时。最多只留一份。
+static RETIRED: std::sync::Mutex<Option<Pending>> = std::sync::Mutex::new(None);
+
+/// 收走上一份。
+///
+/// SAFETY: 只在发起拖拽的 ArkUI 线程上调用，与 RETIRED 的写入是同一个线程。
+unsafe fn release_retired() {
+    let previous = {
+        let mut slot = match RETIRED.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        slot.take()
+    };
+    let Some(previous) = previous else {
+        return;
+    };
+    unsafe {
+        ndk::OH_ArkUI_DragAction_Dispose(previous.action);
+        if !previous.preview.is_null() {
+            ndk::OH_PixelmapNative_Release(previous.preview);
+        }
+    }
+}
+
 /// 系统通知拖拽发起或结束时进来。
 ///
-/// 只有结束那一次才收尾：先解注册，再把 action 与跟手图一起还回去。这两个对象由
-/// 发起侧放进 Box 交到这里，所有权在这次回调里收回。
+/// 结束那一次只解注册并把这一份挪进 RETIRED。action 与跟手图的释放要等到系统把落入
+/// 动画放完，而那之后再也没有回调，只能留到下一次拖拽。
 unsafe extern "C" fn on_status(
     info: *mut ndk::ArkUI_DragAndDropInfo,
     user_data: *mut std::ffi::c_void,
@@ -176,11 +210,21 @@ unsafe extern "C" fn on_status(
         return;
     }
     let pending = unsafe { Box::from_raw(user_data as *mut Pending) };
-    unsafe {
-        ndk::OH_ArkUI_DragAction_UnregisterStatusListener(pending.action);
-        ndk::OH_ArkUI_DragAction_Dispose(pending.action);
-        if !pending.preview.is_null() {
-            ndk::OH_PixelmapNative_Release(pending.preview);
+    unsafe { ndk::OH_ArkUI_DragAction_UnregisterStatusListener(pending.action) };
+    let previous = {
+        let mut slot = match RETIRED.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        slot.replace(*pending)
+    };
+    // 连着拖第二次时上一份还没被下一次开始收走，这里替它收。
+    if let Some(previous) = previous {
+        unsafe {
+            ndk::OH_ArkUI_DragAction_Dispose(previous.action);
+            if !previous.preview.is_null() {
+                ndk::OH_PixelmapNative_Release(previous.preview);
+            }
         }
     }
     log::info(log::Component::Surface, "drag: ended");
@@ -189,12 +233,12 @@ unsafe extern "C" fn on_status(
 /// 往这次拖拽的数据里加一个文件。失败时已经建出来的东西就地释放。
 ///
 /// SAFETY: 只用手上这两个对象，都由调用方持有到本函数返回之后。
-unsafe fn add_entry(data: *mut ndk::OH_UdmfData, path: &str) -> Result<(), &'static str> {
+unsafe fn add_entry(data: *mut ndk::OH_UdmfData, entry: &Entry) -> Result<(), &'static str> {
     let record = unsafe { ndk::OH_UdmfRecord_Create() };
     if record.is_null() {
         return Err("has no record");
     }
-    let Ok(text) = CString::new(file_uri(path)) else {
+    let Ok(text) = CString::new(file_uri(&entry.path)) else {
         unsafe { ndk::OH_UdmfRecord_Destroy(record) };
         return Err("holds a NUL");
     };
@@ -204,10 +248,20 @@ unsafe fn add_entry(data: *mut ndk::OH_UdmfData, path: &str) -> Result<(), &'sta
         return Err("has no unified file uri");
     }
     let set = unsafe { ndk::OH_UdsFileUri_SetFileUri(uri, text.as_ptr()) };
-    let added = if set == 0 {
-        unsafe { ndk::OH_UdmfRecord_AddFileUri(record, uri) }
+    let typed = if set == 0 {
+        let kind = if entry.is_dir {
+            c"general.folder"
+        } else {
+            c"general.file"
+        };
+        unsafe { ndk::OH_UdsFileUri_SetFileType(uri, kind.as_ptr()) }
     } else {
         set
+    };
+    let added = if typed == 0 {
+        unsafe { ndk::OH_UdmfRecord_AddFileUri(record, uri) }
+    } else {
+        typed
     };
     // 地址已经复制进记录，这一份可以还回去。
     unsafe { ndk::OH_UdsFileUri_Destroy(uri) };
@@ -241,6 +295,8 @@ pub fn start(id: &[u8], arg: &[u8]) {
     }
     // SAFETY: 下面每一次调用都只在这一段里用它自己刚建出来的对象，建不出来就停。
     unsafe {
+        // 上一次的那一份到这里才确定没用了：系统早已把它的落入动画放完。
+        release_retired();
         let action = ndk::OH_ArkUI_CreateDragActionWithNode(node);
         if action.is_null() {
             log::error(
@@ -257,7 +313,7 @@ pub fn start(id: &[u8], arg: &[u8]) {
         }
         for entry in &entries {
             // 一条记录要么并进 data，要么在这里被释放，中间任何一步失败都走同一条收尾。
-            match add_entry(data, &entry.path) {
+            match add_entry(data, entry) {
                 Ok(()) => {}
                 Err(reason) => log::warn(
                     log::Component::Surface,

@@ -961,3 +961,12 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn OH_PixelmapNative_Release(pixelmap: *mut OH_PixelmapNative) -> Image_ErrorCode;
 }
+
+// 统一数据里这条记录是什么，靠 file type 说清楚。不给就只剩一个地址，接收方认不出
+// 它指文件还是目录，日志里那句 utdId is empty 就是这件事。
+unsafe extern "C" {
+    pub fn OH_UdsFileUri_SetFileType(
+        pThis: *mut OH_UdsFileUri,
+        fileType: *const ::std::os::raw::c_char,
+    ) -> ::std::os::raw::c_int;
+}
