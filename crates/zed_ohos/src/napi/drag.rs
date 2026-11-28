@@ -157,6 +157,12 @@ unsafe fn build_preview(is_dir: bool) -> *mut ndk::OH_PixelmapNative {
 struct Pending {
     action: *mut ndk::ArkUI_DragAction,
     preview: *mut ndk::OH_PixelmapNative,
+    /// 装跟手图的数组。SetPixelMaps 收的是数组指针而不是拷贝，数组本身留在栈上的话，
+    /// 系统再去读就是一块已经还给调用栈的内存，画面取不到 alpha。
+    previews: Box<[*mut ndk::OH_PixelmapNative]>,
+    /// 每一条记录的文件地址对象。记录存下的也是指针，AddFileUri 之后销毁它，系统序列化
+    /// 数据时读到的就是一个悬空地址。
+    uris: Vec<*mut ndk::OH_UdsFileUri>,
 }
 
 // 结束通知不在发起拖拽的那条线程上进来，这一份要跨线程交回。
@@ -186,11 +192,24 @@ unsafe fn release_retired() {
     let Some(previous) = previous else {
         return;
     };
+    unsafe { discard(previous) };
+}
+
+/// 还回一份拖拽持有的全部对象。
+///
+/// SAFETY: 调用方保证这一份已经没人用了。
+unsafe fn discard(held: Pending) {
     unsafe {
-        ndk::OH_ArkUI_DragAction_Dispose(previous.action);
-        if !previous.preview.is_null() {
-            ndk::OH_PixelmapNative_Release(previous.preview);
+        ndk::OH_ArkUI_DragAction_Dispose(held.action);
+        if !held.preview.is_null() {
+            ndk::OH_PixelmapNative_Release(held.preview);
         }
+        for uri in &held.uris {
+            ndk::OH_UdsFileUri_Destroy(*uri);
+        }
+        // 数组里没有要还给系统的东西，但它的内存必须活到 DragAction 释放之后，所以放在
+        // 最后一步显式丢弃。
+        drop(held.previews);
     }
 }
 
@@ -220,20 +239,22 @@ unsafe extern "C" fn on_status(
     };
     // 连着拖第二次时上一份还没被下一次开始收走，这里替它收。
     if let Some(previous) = previous {
-        unsafe {
-            ndk::OH_ArkUI_DragAction_Dispose(previous.action);
-            if !previous.preview.is_null() {
-                ndk::OH_PixelmapNative_Release(previous.preview);
-            }
-        }
+        unsafe { discard(previous) };
     }
     log::info(log::Component::Surface, "drag: ended");
 }
 
 /// 往这次拖拽的数据里加一个文件。失败时已经建出来的东西就地释放。
 ///
+/// 成功时把文件地址对象留在 `uris` 里：记录存的是它的指针，要一直活到系统把数据序列化
+/// 完。
+///
 /// SAFETY: 只用手上这两个对象，都由调用方持有到本函数返回之后。
-unsafe fn add_entry(data: *mut ndk::OH_UdmfData, entry: &Entry) -> Result<(), &'static str> {
+unsafe fn add_entry(
+    data: *mut ndk::OH_UdmfData,
+    entry: &Entry,
+    uris: &mut Vec<*mut ndk::OH_UdsFileUri>,
+) -> Result<(), &'static str> {
     let record = unsafe { ndk::OH_UdmfRecord_Create() };
     if record.is_null() {
         return Err("has no record");
@@ -263,17 +284,22 @@ unsafe fn add_entry(data: *mut ndk::OH_UdmfData, entry: &Entry) -> Result<(), &'
     } else {
         typed
     };
-    // 地址已经复制进记录，这一份可以还回去。
-    unsafe { ndk::OH_UdsFileUri_Destroy(uri) };
     if added != 0 {
-        unsafe { ndk::OH_UdmfRecord_Destroy(record) };
+        unsafe {
+            ndk::OH_UdsFileUri_Destroy(uri);
+            ndk::OH_UdmfRecord_Destroy(record);
+        }
         return Err("was refused");
     }
     // 并进 data 之后记录归它，这一侧不再释放。
     if unsafe { ndk::OH_UdmfData_AddRecord(data, record) } != 0 {
-        unsafe { ndk::OH_UdmfRecord_Destroy(record) };
+        unsafe {
+            ndk::OH_UdsFileUri_Destroy(uri);
+            ndk::OH_UdmfRecord_Destroy(record);
+        }
         return Err("could not join the drag");
     }
+    uris.push(uri);
     Ok(())
 }
 
@@ -311,9 +337,10 @@ pub fn start(id: &[u8], arg: &[u8]) {
             ndk::OH_ArkUI_DragAction_Dispose(action);
             return;
         }
+        let mut uris: Vec<*mut ndk::OH_UdsFileUri> = Vec::with_capacity(entries.len());
         for entry in &entries {
             // 一条记录要么并进 data，要么在这里被释放，中间任何一步失败都走同一条收尾。
-            match add_entry(data, entry) {
+            match add_entry(data, entry, &mut uris) {
                 Ok(()) => {}
                 Err(reason) => log::warn(
                     log::Component::Surface,
@@ -325,20 +352,26 @@ pub fn start(id: &[u8], arg: &[u8]) {
             log::error(log::Component::Surface, "drag: the system refused the data");
             ndk::OH_ArkUI_DragAction_Dispose(action);
             ndk::OH_UdmfData_Destroy(data);
+            for uri in &uris {
+                ndk::OH_UdsFileUri_Destroy(*uri);
+            }
             return;
         }
         // 从 SetData 返回之后这份数据归 DragAction，系统在拖拽期间要读它；这一侧不再
         // 释放，释放了系统读到的就是已经还给分配器的那一块。
         let preview = build_preview(entries[0].is_dir);
+        let mut previews: Box<[*mut ndk::OH_PixelmapNative]> = Box::new([preview]);
         if preview.is_null() {
             log::warn(log::Component::Surface, "drag: carrying no preview");
-        } else {
-            let mut previews = [preview];
-            if ndk::OH_ArkUI_DragAction_SetPixelMaps(action, previews.as_mut_ptr(), 1) != 0 {
-                log::warn(log::Component::Surface, "drag: the preview was refused");
-            }
+        } else if ndk::OH_ArkUI_DragAction_SetPixelMaps(action, previews.as_mut_ptr(), 1) != 0 {
+            log::warn(log::Component::Surface, "drag: the preview was refused");
         }
-        let pending = Box::into_raw(Box::new(Pending { action, preview }));
+        let pending = Box::into_raw(Box::new(Pending {
+            action,
+            preview,
+            previews,
+            uris,
+        }));
         let registered = ndk::OH_ArkUI_DragAction_RegisterStatusListener(
             action,
             pending as *mut std::ffi::c_void,
@@ -351,11 +384,7 @@ pub fn start(id: &[u8], arg: &[u8]) {
                 log::Component::Surface,
                 &format!("drag: no status listener, code={registered}"),
             );
-            let pending = Box::from_raw(pending);
-            ndk::OH_ArkUI_DragAction_Dispose(pending.action);
-            if !pending.preview.is_null() {
-                ndk::OH_PixelmapNative_Release(pending.preview);
-            }
+            discard(*Box::from_raw(pending));
             return;
         }
         ndk::OH_ArkUI_DragAction_SetPointerId(action, 0);
@@ -372,13 +401,9 @@ pub fn start(id: &[u8], arg: &[u8]) {
             ),
         );
         if code != 0 {
-            // 拒绝发起就不会有结束通知，注册与两组对象在这里一并收回。
+            // 拒绝发起就不会有结束通知，注册与手上这几样在这里一并收回。
             ndk::OH_ArkUI_DragAction_UnregisterStatusListener(action);
-            let pending = Box::from_raw(pending);
-            ndk::OH_ArkUI_DragAction_Dispose(pending.action);
-            if !pending.preview.is_null() {
-                ndk::OH_PixelmapNative_Release(pending.preview);
-            }
+            discard(*Box::from_raw(pending));
         }
     }
 }
