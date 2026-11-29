@@ -951,18 +951,20 @@ pub(crate) fn drag_payload(
         .entries()
         .iter()
         .map(|(path, is_dir)| {
-            serde_json::json!({
-                "path": path.to_string_lossy(),
-                "is_dir": is_dir,
-            })
+            json_value(vec![
+                (
+                    fields::PATH,
+                    serde_json::Value::String(path.to_string_lossy().into_owned()),
+                ),
+                (fields::IS_DIR, serde_json::Value::Bool(*is_dir)),
+            ])
         })
         .collect();
-    serde_json::json!({
-        "entries": entries,
-        "x": f32::from(point.x),
-        "y": f32::from(point.y),
-    })
-    .to_string()
+    json_object(vec![
+        ("entries", serde_json::Value::Array(entries)),
+        (fields::X, serde_json::Value::from(f32::from(point.x))),
+        (fields::Y, serde_json::Value::from(f32::from(point.y))),
+    ])
 }
 
 pub fn pointer_move(id: &str, x: f32, y: f32) {

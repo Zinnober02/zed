@@ -61,9 +61,9 @@ fn parse(arg: &[u8]) -> Vec<Entry> {
     items
         .iter()
         .filter_map(|item| {
-            let path = item.get("path")?.as_str()?.to_string();
+            let path = item.get(gpui_ohos::fields::PATH)?.as_str()?.to_string();
             let is_dir = item
-                .get("is_dir")
+                .get(gpui_ohos::fields::IS_DIR)
                 .and_then(|flag| flag.as_bool())
                 .unwrap_or(false);
             Some(Entry { path, is_dir })
