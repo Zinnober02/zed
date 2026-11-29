@@ -887,8 +887,8 @@ pub const ARKUI_DRAG_STATUS_STARTED: ArkUI_DragStatus = 0;
 pub const ARKUI_DRAG_STATUS_ENDED: ArkUI_DragStatus = 1;
 /// RGBA_8888，跟手图按这个格式给像素。
 pub const PIXEL_FORMAT_RGBA_8888: i32 = 3;
-/// 没有透明通道，跟手图是一块实心图形。
-pub const PIXELMAP_ALPHA_TYPE_OPAQUE: i32 = 1;
+/// 颜色分量已经按 alpha 乘过。画布写出来的正是这种值，圆角外面那圈透明也靠它。
+pub const PIXELMAP_ALPHA_TYPE_PREMULTIPLIED: i32 = 2;
 unsafe extern "C" {
     pub fn OH_ArkUI_DragAction_SetPixelMaps(
         dragAction: *mut ArkUI_DragAction,

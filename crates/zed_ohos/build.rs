@@ -27,6 +27,8 @@ fn main() {
             "pixelmap",
             // 沙箱路径转文件 URI 的规则在系统那一侧，符号在 libohfileuri.so 里。
             "ohfileuri",
+            // 跟手图上的底板、图标与文件名由这套二维绘制画出来。
+            "native_drawing",
         ] {
             println!("cargo:rustc-link-lib=dylib={library}");
         }

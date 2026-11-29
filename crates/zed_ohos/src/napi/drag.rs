@@ -5,15 +5,42 @@
 
 use std::ffi::{CStr, CString};
 
+use crate::napi::drawing;
 use crate::napi::log;
 use crate::napi::ndk;
 use crate::napi::surface;
 
-/// 跟手图的边长，单位是像素。
-const PREVIEW_SIDE: f32 = 96.0;
+/// 跟手图的尺寸，单位是像素。
+///
+/// 横向的长方形：图标在左、文件名在右，一行放得下十来个字。做成正方形时留给文件名的
+/// 只有四十来像素，稍长的名字就只剩省略号。
+const PREVIEW_WIDTH: f32 = 260.0;
+const PREVIEW_HEIGHT: f32 = 72.0;
 
 /// 跟手图的圆角半径。
-const PREVIEW_RADIUS: f32 = 18.0;
+const PREVIEW_RADIUS: f32 = 16.0;
+
+/// 图标所占方块的边长，以及它的左上角与中心。
+const ICON_SIDE: f32 = 40.0;
+const ICON_LEFT: f32 = 16.0;
+const ICON_CENTRE_Y: f32 = PREVIEW_HEIGHT / 2.0;
+
+/// 文件名那一行的字号，以及它左右各留的边。超出的部分由排版自己截断加省略号。
+///
+/// 左边留到图标右侧再往外一点，两者之间形成一段可读的间隔。
+const NAME_FONT_SIZE: f64 = 32.0;
+const NAME_LEFT: f32 = 68.0;
+const NAME_RIGHT: f32 = 14.0;
+
+/// 文件名那一行的版心宽度。
+const NAME_WIDTH: f32 = PREVIEW_WIDTH - NAME_LEFT - NAME_RIGHT;
+
+/// 目录的底板色。
+const TINT_FOLDER: u32 = 0xFFF5A542;
+/// 文件的底板色。
+const TINT_FILE: u32 = 0xFF4F8DF7;
+/// 图标与文件名的颜色。
+const TINT_INK: u32 = 0xFFFFFFFF;
 
 /// 一次拖拽要交给系统的文件。
 struct Entry {
@@ -68,70 +95,353 @@ fn file_uri(path: &str) -> Option<String> {
     Some(owned)
 }
 
-/// 一个点是否落在圆角矩形里。
-///
-/// 四个角各是一个半径为 `radius` 的四分之一圆，把点夹到内侧矩形的边上再比距离，
-/// 得到的就是这张圆角矩形的内部。
-fn inside_rounded(x: f32, y: f32, side: f32, radius: f32) -> bool {
-    let nearest_x = x.clamp(radius, side - radius);
-    let nearest_y = y.clamp(radius, side - radius);
-    let dx = x - nearest_x;
-    let dy = y - nearest_y;
-    dx * dx + dy * dy <= radius * radius
+/// 一张画好的画布，位图与画笔都在里面，用完一起还回去。
+struct Sketch {
+    canvas: *mut drawing::OH_Drawing_Canvas,
+    bitmap: *mut drawing::OH_Drawing_Bitmap,
 }
 
-/// 造一张拖拽时跟着指针走的位图。
-///
-/// 系统拿不到这张图时只记一行 shadowInfo 为空，拖拽照样开始，用户却看不到有东西被
-/// 拖起来。图形本身不是重点，重点是它给出了跟手点的度量基准：SetTouchPointX/Y 量的
-/// 是这一点相对它的左上角。
-///
-/// 目录画成暖色，文件画成冷色，两者在拖动时一眼可辨。
-unsafe fn build_preview(is_dir: bool) -> *mut ndk::OH_PixelmapNative {
-    let side = PREVIEW_SIDE as u32;
-    let (red, green, blue) = if is_dir {
-        (0xF5u8, 0xA5u8, 0x42u8)
-    } else {
-        (0x4Fu8, 0x8Du8, 0xF7u8)
-    };
-    let mut pixels = vec![0u8; (side * side * 4) as usize];
-    for y in 0..side {
-        for x in 0..side {
-            let centre_x = x as f32 + 0.5;
-            let centre_y = y as f32 + 0.5;
-            let index = ((y * side + x) * 4) as usize;
-            if !inside_rounded(centre_x, centre_y, PREVIEW_SIDE, PREVIEW_RADIUS) {
-                continue;
+impl Sketch {
+    /// 开一张 `width` 乘 `height` 的透明画布。
+    ///
+    /// 像素格式按 RGBA 声明：实测画布写出来的字节顺序就是 R、G、B、A，与
+    /// `PIXEL_FORMAT_RGBA_8888` 一致。alpha 用预乘，画布写出来的正是预乘过的值。
+    ///
+    /// SAFETY: 两个对象各自独立，建不出来时已建的那个在本函数里还回去。
+    unsafe fn new(width: f32, height: f32) -> Option<Self> {
+        let format = drawing::OH_Drawing_BitmapFormat {
+            colorFormat: drawing::OH_Drawing_ColorFormat::COLOR_FORMAT_RGBA_8888,
+            alphaFormat: drawing::OH_Drawing_AlphaFormat::ALPHA_FORMAT_PREMUL,
+        };
+        let bitmap = unsafe { drawing::OH_Drawing_BitmapCreate() };
+        if bitmap.is_null() {
+            return None;
+        }
+        let canvas = unsafe { drawing::OH_Drawing_CanvasCreate() };
+        if canvas.is_null() {
+            unsafe { drawing::OH_Drawing_BitmapDestroy(bitmap) };
+            return None;
+        }
+        unsafe {
+            drawing::OH_Drawing_BitmapBuild(bitmap, width as u32, height as u32, &format);
+            drawing::OH_Drawing_CanvasBind(canvas, bitmap);
+            drawing::OH_Drawing_CanvasClear(canvas, 0);
+        }
+        Some(Self { canvas, bitmap })
+    }
+
+    /// 圆角底板，`tint` 是 0xAARRGGBB 的那种写法。
+    ///
+    /// SAFETY: 只用手上的画布与刚建出来的那几样，都在本函数里归还。
+    unsafe fn plate(&self, tint: u32) {
+        let rect =
+            unsafe { drawing::OH_Drawing_RectCreate(0.0, 0.0, PREVIEW_WIDTH, PREVIEW_HEIGHT) };
+        if rect.is_null() {
+            return;
+        }
+        let rounded =
+            unsafe { drawing::OH_Drawing_RoundRectCreate(rect, PREVIEW_RADIUS, PREVIEW_RADIUS) };
+        let brush = unsafe { drawing::OH_Drawing_BrushCreate() };
+        if !rounded.is_null() && !brush.is_null() {
+            unsafe {
+                drawing::OH_Drawing_BrushSetAntiAlias(brush, true);
+                drawing::OH_Drawing_BrushSetColor(brush, tint);
+                drawing::OH_Drawing_CanvasAttachBrush(self.canvas, brush);
+                drawing::OH_Drawing_CanvasDrawRoundRect(self.canvas, rounded);
+                drawing::OH_Drawing_CanvasDetachBrush(self.canvas);
             }
-            // 边缘一圈提亮，圆角处才看得出边界。
-            let edge = !inside_rounded(centre_x, centre_y, PREVIEW_SIDE, PREVIEW_RADIUS - 2.0);
-            let (r, g, b) = if edge {
-                (0xFFu8, 0xFFu8, 0xFFu8)
-            } else {
-                (red, green, blue)
-            };
-            pixels[index] = r;
-            pixels[index + 1] = g;
-            pixels[index + 2] = b;
-            pixels[index + 3] = 0xFF;
+        }
+        unsafe {
+            if !brush.is_null() {
+                drawing::OH_Drawing_BrushDestroy(brush);
+            }
+            if !rounded.is_null() {
+                drawing::OH_Drawing_RoundRectDestroy(rounded);
+            }
+            drawing::OH_Drawing_RectDestroy(rect);
         }
     }
 
+    /// 用描边画一条路径，`width` 是线宽。
+    ///
+    /// SAFETY: 路径由调用方建好并持有，画笔在本函数里建、本函数里还。
+    unsafe fn stroke(&self, path: *mut drawing::OH_Drawing_Path, width: f32, tint: u32) {
+        if path.is_null() {
+            return;
+        }
+        let pen = unsafe { drawing::OH_Drawing_PenCreate() };
+        if pen.is_null() {
+            return;
+        }
+        unsafe {
+            drawing::OH_Drawing_PenSetAntiAlias(pen, true);
+            drawing::OH_Drawing_PenSetColor(pen, tint);
+            drawing::OH_Drawing_PenSetWidth(pen, width);
+            drawing::OH_Drawing_PenSetCap(pen, drawing::OH_Drawing_PenLineCapStyle::LINE_ROUND_CAP);
+            drawing::OH_Drawing_PenSetJoin(
+                pen,
+                drawing::OH_Drawing_PenLineJoinStyle::LINE_ROUND_JOIN,
+            );
+            drawing::OH_Drawing_CanvasAttachPen(self.canvas, pen);
+            drawing::OH_Drawing_CanvasDrawPath(self.canvas, path);
+            drawing::OH_Drawing_CanvasDetachPen(self.canvas);
+            drawing::OH_Drawing_PenDestroy(pen);
+        }
+    }
+
+    /// 把文件名排进画布下半部分。
+    ///
+    /// 排版的宽度给足整张画布的宽度，超出的部分由它自己按省略号截断。
+    ///
+    /// SAFETY: 这一串对象都是本函数建出来的，`text` 活到排版结束。
+    unsafe fn label(&self, text: &str) {
+        let Ok(text) = CString::new(text) else {
+            return;
+        };
+        let collection = unsafe { drawing::OH_Drawing_CreateFontCollection() };
+        if collection.is_null() {
+            return;
+        }
+        let typography_style = unsafe { drawing::OH_Drawing_CreateTypographyStyle() };
+        let text_style = unsafe { drawing::OH_Drawing_CreateTextStyle() };
+        if typography_style.is_null() || text_style.is_null() {
+            unsafe {
+                if !text_style.is_null() {
+                    drawing::OH_Drawing_DestroyTextStyle(text_style);
+                }
+                if !typography_style.is_null() {
+                    drawing::OH_Drawing_DestroyTypographyStyle(typography_style);
+                }
+                drawing::OH_Drawing_DestroyFontCollection(collection);
+            }
+            return;
+        }
+        unsafe {
+            let ellipsis = c"…";
+            drawing::OH_Drawing_SetTypographyTextAlign(
+                typography_style,
+                drawing::OH_Drawing_TextAlign::TEXT_ALIGN_LEFT as i32,
+            );
+            drawing::OH_Drawing_SetTypographyTextMaxLines(typography_style, 1);
+            drawing::OH_Drawing_SetTypographyTextEllipsis(typography_style, ellipsis.as_ptr());
+            drawing::OH_Drawing_SetTextStyleColor(text_style, TINT_INK);
+            drawing::OH_Drawing_SetTextStyleFontSize(text_style, NAME_FONT_SIZE);
+        }
+        let handler =
+            unsafe { drawing::OH_Drawing_CreateTypographyHandler(typography_style, collection) };
+        if handler.is_null() {
+            unsafe {
+                drawing::OH_Drawing_DestroyTextStyle(text_style);
+                drawing::OH_Drawing_DestroyTypographyStyle(typography_style);
+                drawing::OH_Drawing_DestroyFontCollection(collection);
+            }
+            return;
+        }
+        unsafe {
+            drawing::OH_Drawing_TypographyHandlerPushTextStyle(handler, text_style);
+            drawing::OH_Drawing_TypographyHandlerAddText(handler, text.as_ptr());
+        }
+        let typography = unsafe { drawing::OH_Drawing_CreateTypography(handler) };
+        if !typography.is_null() {
+            unsafe {
+                drawing::OH_Drawing_TypographyLayout(typography, NAME_WIDTH as f64);
+                // 排版位置是那一行的顶边。行高含行距，字面只占其中一部分而且偏上，
+                // 单按行高居中会低出一截，再往下减掉一个字高的十分之一才落在视觉中线上。
+                let height = unsafe { drawing::OH_Drawing_TypographyGetHeight(typography) };
+                let top = (ICON_CENTRE_Y as f64) - height / 2.0 - NAME_FONT_SIZE * 0.09;
+                drawing::OH_Drawing_TypographyPaint(typography, self.canvas, NAME_LEFT as f64, top);
+            }
+            unsafe { drawing::OH_Drawing_DestroyTypography(typography) };
+        }
+        unsafe {
+            drawing::OH_Drawing_DestroyTypographyHandler(handler);
+            drawing::OH_Drawing_DestroyTextStyle(text_style);
+            drawing::OH_Drawing_DestroyTypographyStyle(typography_style);
+            drawing::OH_Drawing_DestroyFontCollection(collection);
+        }
+    }
+
+    /// 取走画好的像素，之后这张画布就不能再用了。
+    ///
+    /// SAFETY: 位图仍在手上，指针指向的是它自己的那块内存。
+    unsafe fn pixels(&self) -> (*mut u8, usize) {
+        let pixels = unsafe { drawing::OH_Drawing_BitmapGetPixels(self.bitmap) };
+        (
+            pixels.cast::<u8>(),
+            (PREVIEW_WIDTH * PREVIEW_HEIGHT * 4.0) as usize,
+        )
+    }
+}
+
+impl Drop for Sketch {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.canvas.is_null() {
+                drawing::OH_Drawing_CanvasDestroy(self.canvas);
+            }
+            if !self.bitmap.is_null() {
+                drawing::OH_Drawing_BitmapDestroy(self.bitmap);
+            }
+        }
+    }
+}
+
+/// 按文件类型在画布上画一个图标。
+///
+/// 每一种都是几条直线加一个圆，全部用描边画，底色透出底板，观感与底板是一体的。
+///
+/// SAFETY: 路径与圆角矩形都在本函数里建、本函数里还。
+unsafe fn draw_icon(sketch: &Sketch, extension: &str, is_dir: bool) {
+    let path = unsafe { drawing::OH_Drawing_PathCreate() };
+    if path.is_null() {
+        return;
+    }
+    let left = ICON_LEFT;
+    let top = ICON_CENTRE_Y - ICON_SIDE / 2.0;
+    let right = left + ICON_SIDE;
+    let bottom = top + ICON_SIDE;
+    let middle_x = (left + right) / 2.0;
+    let line = |from_x: f32, from_y: f32, to_x: f32, to_y: f32| unsafe {
+        drawing::OH_Drawing_PathMoveTo(path, from_x, from_y);
+        drawing::OH_Drawing_PathLineTo(path, to_x, to_y);
+    };
+    if is_dir {
+        // 文件夹：一条折线勾出页签，再补一个方框。
+        line(left, top + 6.0, middle_x - 4.0, top + 6.0);
+        line(middle_x - 4.0, top + 6.0, middle_x - 1.0, top + 2.0);
+        line(middle_x - 1.0, top + 2.0, right - 6.0, top + 2.0);
+        line(right - 6.0, top + 2.0, right - 6.0, top + 9.0);
+        line(left, top + 9.0, left, bottom);
+        line(left, bottom, right - 6.0, bottom);
+        line(right - 6.0, bottom, right - 6.0, top + 9.0);
+    } else if matches!(
+        extension,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "tif" | "tiff" | "ico"
+    ) {
+        // 图片：一个方框，里面一座山和一轮日。
+        line(left, top, right, top);
+        line(right, top, right, bottom);
+        line(right, bottom, left, bottom);
+        line(left, bottom, left, top);
+        line(left + 4.0, bottom - 4.0, left + 11.0, bottom - 13.0);
+        line(left + 11.0, bottom - 13.0, left + 17.0, bottom - 6.0);
+        line(left + 17.0, bottom - 6.0, right - 4.0, bottom - 12.0);
+        unsafe {
+            let sun = drawing::OH_Drawing_PathCreate();
+            if !sun.is_null() {
+                drawing::OH_Drawing_PathAddCircle(
+                    sun,
+                    right - 9.0,
+                    top + 9.0,
+                    3.0,
+                    drawing::OH_Drawing_PathDirection::PATH_DIRECTION_CW,
+                );
+                sketch.stroke(sun, 1.6, TINT_INK);
+                drawing::OH_Drawing_PathDestroy(sun);
+            }
+        }
+    } else if matches!(
+        extension,
+        "zip" | "tar" | "gz" | "xz" | "7z" | "rar" | "zst"
+    ) {
+        // 压缩包：一个竖着的拉链。
+        line(left + 4.0, top, right - 4.0, top);
+        line(right - 4.0, top, right - 4.0, bottom);
+        line(right - 4.0, bottom, left + 4.0, bottom);
+        line(left + 4.0, bottom, left + 4.0, top);
+        line(middle_x, top + 2.0, middle_x, bottom - 2.0);
+    } else if matches!(
+        extension,
+        "rs" | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "hpp"
+            | "go"
+            | "py"
+            | "java"
+            | "kt"
+            | "swift"
+            | "ets"
+            | "json"
+            | "toml"
+            | "yaml"
+            | "yml"
+    ) {
+        // 代码：左右两个尖括号。
+        line(middle_x - 3.0, top + 6.0, left, ICON_CENTRE_Y);
+        line(left, ICON_CENTRE_Y, middle_x - 3.0, bottom - 6.0);
+        line(middle_x + 3.0, top + 6.0, right, ICON_CENTRE_Y);
+        line(right, ICON_CENTRE_Y, middle_x + 3.0, bottom - 6.0);
+    } else if matches!(extension, "md" | "txt" | "rst" | "log" | "toml") {
+        // 文本：三条横线。
+        for step in 0..3 {
+            let y = top + 6.0 + step as f32 * 8.0;
+            line(if step == 2 { left + 8.0 } else { left }, y, right, y);
+        }
+    } else {
+        // 其余按一张折角纸画。
+        line(left, top, right - 7.0, top);
+        line(right - 7.0, top, right, top + 7.0);
+        line(right, top + 7.0, right, bottom);
+        line(right, bottom, left, bottom);
+        line(left, bottom, left, top);
+        line(right - 7.0, top, right - 7.0, top + 7.0);
+        line(right - 7.0, top + 7.0, right, top + 7.0);
+    }
+    unsafe { sketch.stroke(path, 1.8, TINT_INK) };
+    unsafe { drawing::OH_Drawing_PathDestroy(path) };
+}
+
+/// 造一张拖拽时跟着指针走的图。
+///
+/// 系统拿不到这张图时只记一行 shadowInfo 为空，拖拽照样开始，用户却看不到有东西被
+/// 拖起来。这张图还给出了跟手点的度量基准：SetTouchPointX/Y 量的是这一点相对它的左上角。
+///
+/// 底板按对象类型分色，上面画类型图标与文件名，拖动时光看图形就知道拖的是什么。
+unsafe fn build_preview(entry: &Entry) -> *mut ndk::OH_PixelmapNative {
+    // SAFETY: 画布、路径与 pixelmap 都在各自的函数里建立与归还，这里只传手。
+    unsafe {
+        let Some(sketch) = Sketch::new(PREVIEW_WIDTH, PREVIEW_HEIGHT) else {
+            log::error(log::Component::Surface, "drag: no canvas for the preview");
+            return std::ptr::null_mut();
+        };
+        sketch.plate(if entry.is_dir { TINT_FOLDER } else { TINT_FILE });
+        draw_icon(&sketch, &extension_of(&entry.path), entry.is_dir);
+        sketch.label(&file_name_of(&entry.path));
+        let (pixels, length) = sketch.pixels();
+        let built = pixelmap_from(pixels, length);
+        drop(sketch);
+        built
+    }
+}
+
+/// 造 pixelmap。像素复制进去之后这块内存就可以还回去了。
+///
+/// SAFETY: `pixels` 必须指向 `length` 个可读字节。
+unsafe fn pixelmap_from(pixels: *mut u8, length: usize) -> *mut ndk::OH_PixelmapNative {
+    if pixels.is_null() {
+        return std::ptr::null_mut();
+    }
     let mut options = std::ptr::null_mut();
     if unsafe { ndk::OH_PixelmapInitializationOptions_Create(&mut options) } != ndk::IMAGE_SUCCESS {
         log::error(log::Component::Surface, "drag: no pixelmap options");
         return std::ptr::null_mut();
     }
     let configured = unsafe {
-        ndk::OH_PixelmapInitializationOptions_SetWidth(options, side)
-            | ndk::OH_PixelmapInitializationOptions_SetHeight(options, side)
+        ndk::OH_PixelmapInitializationOptions_SetWidth(options, PREVIEW_WIDTH as u32)
+            | ndk::OH_PixelmapInitializationOptions_SetHeight(options, PREVIEW_HEIGHT as u32)
             | ndk::OH_PixelmapInitializationOptions_SetSrcPixelFormat(
                 options,
                 ndk::PIXEL_FORMAT_RGBA_8888,
             )
             | ndk::OH_PixelmapInitializationOptions_SetAlphaType(
                 options,
-                ndk::PIXELMAP_ALPHA_TYPE_OPAQUE,
+                ndk::PIXELMAP_ALPHA_TYPE_PREMULTIPLIED,
             )
     };
     if configured != ndk::IMAGE_SUCCESS {
@@ -142,17 +452,9 @@ unsafe fn build_preview(is_dir: bool) -> *mut ndk::OH_PixelmapNative {
         unsafe { ndk::OH_PixelmapInitializationOptions_Release(options) };
         return std::ptr::null_mut();
     }
-
     let mut preview = std::ptr::null_mut();
-    let built = unsafe {
-        ndk::OH_PixelmapNative_CreatePixelmap(
-            pixels.as_mut_ptr(),
-            pixels.len(),
-            options,
-            &mut preview,
-        )
-    };
-    // 像素已经复制进 pixelmap，这一份可以还回去。
+    let built =
+        unsafe { ndk::OH_PixelmapNative_CreatePixelmap(pixels, length, options, &mut preview) };
     unsafe { ndk::OH_PixelmapInitializationOptions_Release(options) };
     if built != ndk::IMAGE_SUCCESS {
         log::error(
@@ -162,6 +464,22 @@ unsafe fn build_preview(is_dir: bool) -> *mut ndk::OH_PixelmapNative {
         return std::ptr::null_mut();
     }
     preview
+}
+
+/// 路径最后那一段，也就是拖起来时显示的名字。
+fn file_name_of(path: &str) -> String {
+    path.rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// 扩展名，统一成小写，没有就返回空串。
+fn extension_of(path: &str) -> String {
+    file_name_of(path)
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default()
 }
 
 /// 一次已经交给系统、还没结束的拖拽所持有的东西。
@@ -377,7 +695,7 @@ pub fn start(id: &[u8], arg: &[u8]) {
         }
         // 从 SetData 返回之后这份数据归 DragAction，系统在拖拽期间要读它；这一侧不再
         // 释放，释放了系统读到的就是已经还给分配器的那一块。
-        let preview = build_preview(entries[0].is_dir);
+        let preview = build_preview(&entries[0]);
         let mut previews: Box<[*mut ndk::OH_PixelmapNative]> = Box::new([preview]);
         if preview.is_null() {
             log::warn(log::Component::Surface, "drag: carrying no preview");
@@ -407,8 +725,8 @@ pub fn start(id: &[u8], arg: &[u8]) {
         }
         ndk::OH_ArkUI_DragAction_SetPointerId(action, 0);
         // 跟手点是光标在那张图上的位置，给中心就等于让图跟着光标居中走。
-        ndk::OH_ArkUI_DragAction_SetTouchPointX(action, PREVIEW_SIDE / 2.0);
-        ndk::OH_ArkUI_DragAction_SetTouchPointY(action, PREVIEW_SIDE / 2.0);
+        ndk::OH_ArkUI_DragAction_SetTouchPointX(action, PREVIEW_WIDTH / 2.0);
+        ndk::OH_ArkUI_DragAction_SetTouchPointY(action, PREVIEW_HEIGHT / 2.0);
         let code = ndk::OH_ArkUI_StartDrag(action);
         log::info(
             log::Component::Surface,

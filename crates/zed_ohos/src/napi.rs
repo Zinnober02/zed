@@ -9,6 +9,14 @@ mod app_env;
 mod arkui;
 mod backend;
 mod drag;
+// 生成的绑定里名字都是 NDK 的写法，成员也有一批这一层用不到。
+#[allow(
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    dead_code
+)]
+mod drawing;
 mod exports;
 mod fatal;
 mod ffi;
