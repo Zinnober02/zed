@@ -49,8 +49,4 @@ pub mod fields {
     pub const URI: &str = "uri";
     /// create_window (op 16, 请求)、window_rect (event 6, 事件)
     pub const WIDTH: &str = "width";
-    /// start_drag (op 22, 请求)
-    pub const X: &str = "x";
-    /// start_drag (op 22, 请求)
-    pub const Y: &str = "y";
 }

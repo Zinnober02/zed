@@ -4,7 +4,7 @@
 //! vkGetDeviceProcAddr; no ash, no wgpu, no build scripts.
 //!
 //! One frame draws four kinds of primitive - solid quads, paths, glyphs from the
-//! monochrome atlas and colour sprites from the RGBA atlas - in the order the scene's
+//! monochrome atlas and colour sprites from the BGRA atlas - in the order the scene's
 //! batches ask for, then presents the swapchain image.
 
 #![allow(non_camel_case_types)]
@@ -1148,7 +1148,8 @@ impl VkRenderer {
                 )
             };
         }
-        // 只认 UNORM：SRGB 变体会让写进去的值再被硬件编码一次，整幅画面偏亮。
+        // 优先 UNORM：SRGB 变体会让写进去的值再被硬件编码一次，整幅画面偏亮。两种都
+        // 没有时退回驱动给的第一项，它可能是 SRGB 变体，颜色会有这个出入。
         let chosen = fmts
             .iter()
             .find(|f| f.format == FMT_R8G8B8A8_UNORM)
@@ -1669,7 +1670,7 @@ impl VkRenderer {
 // Pipelines
 //
 // Four draw pipelines. create_image_pipeline builds the state for one texture and
-// serves both atlases: glyphs sample the R8 coverage mask, colour images sample RGBA.
+// serves both atlases: glyphs sample the R8 coverage mask, colour images sample BGRA.
 // create_vertex_pipeline does the same for the quad and path pipelines.
 // ===========================================================================
 
@@ -2507,7 +2508,7 @@ impl VkRenderer {
     }
 
     /// Build one textured-quad pipeline over its own atlas image. Glyphs sample an R8
-    /// coverage mask and colour images RGBA, with identical vertex layout.
+    /// coverage mask and colour images BGRA, with identical vertex layout.
     fn create_image_pipeline(
         &mut self,
         format: u32,
@@ -3447,7 +3448,7 @@ impl VkRenderer {
                         depth: 1,
                     },
                 };
-                // Colour tiles belong in their own RGBA atlas: the glyph mask atlas is
+                // Colour tiles belong in their own BGRA atlas: the glyph mask atlas is
                 // shared with glyphs.
                 if upload.kind == crate::AtlasTextureKind::Monochrome {
                     text_regions.push(region);

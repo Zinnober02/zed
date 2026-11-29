@@ -9,7 +9,8 @@ mod app_env;
 mod arkui;
 mod backend;
 mod drag;
-// 生成的绑定里名字都是 NDK 的写法，成员也有一批这一层用不到。
+// 生成的绑定里名字都是 NDK 的写法，成员也有一批这一层用不到：这几条放行在模块这一层，
+// 不必让每个使用点各写一遍。
 #[allow(
     non_camel_case_types,
     non_snake_case,
@@ -25,8 +26,6 @@ mod glue;
 mod host_bridge;
 mod input_router;
 mod log;
-// 生成的绑定里名字都是 NDK 的写法，成员也有一批这一层用不到：放行这两条在模块这一层，
-// 不必让每个使用点各写一遍。
 #[allow(
     non_camel_case_types,
     non_snake_case,

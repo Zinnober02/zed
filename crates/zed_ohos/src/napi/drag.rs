@@ -5,6 +5,8 @@
 
 use std::ffi::{CStr, CString};
 
+use gpui_ohos::fields;
+
 use crate::napi::drawing;
 use crate::napi::log;
 use crate::napi::ndk;
@@ -25,12 +27,15 @@ const ICON_SIDE: f32 = 40.0;
 const ICON_LEFT: f32 = 16.0;
 const ICON_CENTRE_Y: f32 = PREVIEW_HEIGHT / 2.0;
 
-/// 文件名那一行的字号，以及它左右各留的边。超出的部分由排版自己截断加省略号。
-///
-/// 左边留到图标右侧再往外一点，两者之间形成一段可读的间隔。
-const NAME_FONT_SIZE: f64 = 32.0;
-const NAME_LEFT: f32 = 68.0;
+/// 文件名那一行与图标之间的间隔，以及它右边留的边。超出的部分由排版自己截断加省略号。
+const NAME_GAP: f32 = 12.0;
 const NAME_RIGHT: f32 = 14.0;
+
+/// 文件名那一行从图标右边再往外一段开始。
+const NAME_LEFT: f32 = ICON_LEFT + ICON_SIDE + NAME_GAP;
+
+/// 文件名的字号。比图标边长小一点，一行字排在图标那一格的高度里。
+const NAME_FONT_SIZE: f64 = 32.0;
 
 /// 文件名那一行的版心宽度。
 const NAME_WIDTH: f32 = PREVIEW_WIDTH - NAME_LEFT - NAME_RIGHT;
@@ -48,27 +53,32 @@ struct Entry {
     is_dir: bool,
 }
 
-/// 解析载荷里的 `entries`。载荷由后端拼出来，形状固定，按名字读字段即可。
-fn parse(arg: &[u8]) -> Vec<Entry> {
+/// 解析载荷。载荷由后端拼出来，形状固定，按名字读字段即可。
+fn parse(arg: &[u8]) -> Option<Vec<Entry>> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(arg) else {
         log::error(log::Component::Surface, "drag: payload is not JSON");
-        return Vec::new();
+        return None;
     };
     let Some(items) = value.get("entries").and_then(|items| items.as_array()) else {
         log::error(log::Component::Surface, "drag: payload has no entries");
-        return Vec::new();
+        return None;
     };
-    items
+    let entries: Vec<Entry> = items
         .iter()
         .filter_map(|item| {
-            let path = item.get(gpui_ohos::fields::PATH)?.as_str()?.to_string();
+            let path = item.get(fields::PATH)?.as_str()?.to_string();
             let is_dir = item
-                .get(gpui_ohos::fields::IS_DIR)
+                .get(fields::IS_DIR)
                 .and_then(|flag| flag.as_bool())
                 .unwrap_or(false);
             Some(Entry { path, is_dir })
         })
-        .collect()
+        .collect();
+    if entries.is_empty() {
+        log::warn(log::Component::Surface, "drag: nothing to drag");
+        return None;
+    }
+    Some(entries)
 }
 
 /// 一个沙箱路径在 UDMF 里的写法。
@@ -130,8 +140,6 @@ impl Sketch {
         Some(Self { canvas, bitmap })
     }
 
-    /// 圆角底板，`tint` 是 0xAARRGGBB 的那种写法。
-    ///
     /// SAFETY: 只用手上的画布与刚建出来的那几样，都在本函数里归还。
     unsafe fn plate(&self, tint: u32) {
         let rect =
@@ -189,80 +197,69 @@ impl Sketch {
         }
     }
 
-    /// 把文件名排进画布下半部分。
-    ///
-    /// 排版的宽度给足整张画布的宽度，超出的部分由它自己按省略号截断。
-    ///
     /// SAFETY: 这一串对象都是本函数建出来的，`text` 活到排版结束。
     unsafe fn label(&self, text: &str) {
         let Ok(text) = CString::new(text) else {
             return;
         };
-        let collection = unsafe { drawing::OH_Drawing_CreateFontCollection() };
-        if collection.is_null() {
+        let mut typography = Typography {
+            collection: unsafe { drawing::OH_Drawing_CreateFontCollection() },
+            style: std::ptr::null_mut(),
+            text_style: std::ptr::null_mut(),
+            handler: std::ptr::null_mut(),
+            typography: std::ptr::null_mut(),
+        };
+        if typography.collection.is_null() {
             return;
         }
-        let typography_style = unsafe { drawing::OH_Drawing_CreateTypographyStyle() };
-        let text_style = unsafe { drawing::OH_Drawing_CreateTextStyle() };
-        if typography_style.is_null() || text_style.is_null() {
-            unsafe {
-                if !text_style.is_null() {
-                    drawing::OH_Drawing_DestroyTextStyle(text_style);
-                }
-                if !typography_style.is_null() {
-                    drawing::OH_Drawing_DestroyTypographyStyle(typography_style);
-                }
-                drawing::OH_Drawing_DestroyFontCollection(collection);
-            }
+        typography.style = unsafe { drawing::OH_Drawing_CreateTypographyStyle() };
+        typography.text_style = unsafe { drawing::OH_Drawing_CreateTextStyle() };
+        if typography.style.is_null() || typography.text_style.is_null() {
             return;
         }
         unsafe {
             let ellipsis = c"…";
             drawing::OH_Drawing_SetTypographyTextAlign(
-                typography_style,
+                typography.style,
                 drawing::OH_Drawing_TextAlign::TEXT_ALIGN_LEFT as i32,
             );
-            drawing::OH_Drawing_SetTypographyTextMaxLines(typography_style, 1);
-            drawing::OH_Drawing_SetTypographyTextEllipsis(typography_style, ellipsis.as_ptr());
-            drawing::OH_Drawing_SetTextStyleColor(text_style, TINT_INK);
-            drawing::OH_Drawing_SetTextStyleFontSize(text_style, NAME_FONT_SIZE);
+            drawing::OH_Drawing_SetTypographyTextMaxLines(typography.style, 1);
+            drawing::OH_Drawing_SetTypographyTextEllipsis(typography.style, ellipsis.as_ptr());
+            drawing::OH_Drawing_SetTextStyleColor(typography.text_style, TINT_INK);
+            drawing::OH_Drawing_SetTextStyleFontSize(typography.text_style, NAME_FONT_SIZE);
         }
-        let handler =
-            unsafe { drawing::OH_Drawing_CreateTypographyHandler(typography_style, collection) };
-        if handler.is_null() {
-            unsafe {
-                drawing::OH_Drawing_DestroyTextStyle(text_style);
-                drawing::OH_Drawing_DestroyTypographyStyle(typography_style);
-                drawing::OH_Drawing_DestroyFontCollection(collection);
-            }
+        typography.handler = unsafe {
+            drawing::OH_Drawing_CreateTypographyHandler(typography.style, typography.collection)
+        };
+        if typography.handler.is_null() {
             return;
         }
         unsafe {
-            drawing::OH_Drawing_TypographyHandlerPushTextStyle(handler, text_style);
-            drawing::OH_Drawing_TypographyHandlerAddText(handler, text.as_ptr());
+            drawing::OH_Drawing_TypographyHandlerPushTextStyle(
+                typography.handler,
+                typography.text_style,
+            );
+            drawing::OH_Drawing_TypographyHandlerAddText(typography.handler, text.as_ptr());
         }
-        let typography = unsafe { drawing::OH_Drawing_CreateTypography(handler) };
-        if !typography.is_null() {
-            unsafe {
-                drawing::OH_Drawing_TypographyLayout(typography, NAME_WIDTH as f64);
-                // 排版位置是那一行的顶边。行高含行距，字面只占其中一部分而且偏上，
-                // 单按行高居中会低出一截，再往下减掉一个字高的十分之一才落在视觉中线上。
-                let height = unsafe { drawing::OH_Drawing_TypographyGetHeight(typography) };
-                let top = (ICON_CENTRE_Y as f64) - height / 2.0 - NAME_FONT_SIZE * 0.09;
-                drawing::OH_Drawing_TypographyPaint(typography, self.canvas, NAME_LEFT as f64, top);
-            }
-            unsafe { drawing::OH_Drawing_DestroyTypography(typography) };
+        typography.typography = unsafe { drawing::OH_Drawing_CreateTypography(typography.handler) };
+        if typography.typography.is_null() {
+            return;
         }
         unsafe {
-            drawing::OH_Drawing_DestroyTypographyHandler(handler);
-            drawing::OH_Drawing_DestroyTextStyle(text_style);
-            drawing::OH_Drawing_DestroyTypographyStyle(typography_style);
-            drawing::OH_Drawing_DestroyFontCollection(collection);
+            drawing::OH_Drawing_TypographyLayout(typography.typography, NAME_WIDTH as f64);
+            // 排版位置是那一行的顶边。行高含行距，字面只占其中一部分而且偏上，
+            // 单按行高居中会低出一截，再往下减掉一个字高的十分之一才落在视觉中线上。
+            let height = drawing::OH_Drawing_TypographyGetHeight(typography.typography);
+            let top = (ICON_CENTRE_Y as f64) - height / 2.0 - NAME_FONT_SIZE * 0.09;
+            drawing::OH_Drawing_TypographyPaint(
+                typography.typography,
+                self.canvas,
+                NAME_LEFT as f64,
+                top,
+            );
         }
     }
 
-    /// 取走画好的像素，之后这张画布就不能再用了。
-    ///
     /// SAFETY: 位图仍在手上，指针指向的是它自己的那块内存。
     unsafe fn pixels(&self) -> (*mut u8, usize) {
         let pixels = unsafe { drawing::OH_Drawing_BitmapGetPixels(self.bitmap) };
@@ -286,9 +283,40 @@ impl Drop for Sketch {
     }
 }
 
-/// 按文件类型在画布上画一个图标。
-///
-/// 每一种都是几条直线加一个圆，全部用描边画，底色透出底板，观感与底板是一体的。
+/// 排一次字要用的一串对象。排版中途任何一步建不出来都直接返回，由 Drop 按相反顺序还回去，
+/// 提前返回与正常结束走同一条收尾。
+struct Typography {
+    collection: *mut drawing::OH_Drawing_FontCollection,
+    style: *mut drawing::OH_Drawing_TypographyStyle,
+    text_style: *mut drawing::OH_Drawing_TextStyle,
+    handler: *mut drawing::OH_Drawing_TypographyCreate,
+    typography: *mut drawing::OH_Drawing_Typography,
+}
+
+impl Drop for Typography {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.typography.is_null() {
+                drawing::OH_Drawing_DestroyTypography(self.typography);
+            }
+            if !self.handler.is_null() {
+                drawing::OH_Drawing_DestroyTypographyHandler(self.handler);
+            }
+            if !self.text_style.is_null() {
+                drawing::OH_Drawing_DestroyTextStyle(self.text_style);
+            }
+            if !self.style.is_null() {
+                drawing::OH_Drawing_DestroyTypographyStyle(self.style);
+            }
+            if !self.collection.is_null() {
+                drawing::OH_Drawing_DestroyFontCollection(self.collection);
+            }
+        }
+    }
+}
+
+/// 在画布上画一个图标。`is_dir` 为真时画文件夹；否则按 `extension` 分派到图片、压缩包、
+/// 代码或文本，都不匹配时按折角纸画。
 ///
 /// SAFETY: 路径与圆角矩形都在本函数里建、本函数里还。
 unsafe fn draw_icon(sketch: &Sketch, extension: &str, is_dir: bool) {
@@ -377,7 +405,7 @@ unsafe fn draw_icon(sketch: &Sketch, extension: &str, is_dir: bool) {
         line(left, ICON_CENTRE_Y, middle_x - 3.0, bottom - 6.0);
         line(middle_x + 3.0, top + 6.0, right, ICON_CENTRE_Y);
         line(right, ICON_CENTRE_Y, middle_x + 3.0, bottom - 6.0);
-    } else if matches!(extension, "md" | "txt" | "rst" | "log" | "toml") {
+    } else if matches!(extension, "md" | "txt" | "rst" | "log") {
         // 文本：三条横线。
         for step in 0..3 {
             let y = top + 6.0 + step as f32 * 8.0;
@@ -401,8 +429,6 @@ unsafe fn draw_icon(sketch: &Sketch, extension: &str, is_dir: bool) {
 ///
 /// 系统拿不到这张图时只记一行 shadowInfo 为空，拖拽照样开始，用户却看不到有东西被
 /// 拖起来。这张图还给出了跟手点的度量基准：SetTouchPointX/Y 量的是这一点相对它的左上角。
-///
-/// 底板按对象类型分色，上面画类型图标与文件名，拖动时光看图形就知道拖的是什么。
 unsafe fn build_preview(entry: &Entry) -> *mut ndk::OH_PixelmapNative {
     // SAFETY: 画布、路径与 pixelmap 都在各自的函数里建立与归还，这里只传手。
     unsafe {
@@ -410,13 +436,12 @@ unsafe fn build_preview(entry: &Entry) -> *mut ndk::OH_PixelmapNative {
             log::error(log::Component::Surface, "drag: no canvas for the preview");
             return std::ptr::null_mut();
         };
+        let name = file_name_of(&entry.path);
         sketch.plate(if entry.is_dir { TINT_FOLDER } else { TINT_FILE });
-        draw_icon(&sketch, &extension_of(&entry.path), entry.is_dir);
-        sketch.label(&file_name_of(&entry.path));
+        draw_icon(&sketch, &extension_of(&name), entry.is_dir);
+        sketch.label(&name);
         let (pixels, length) = sketch.pixels();
-        let built = pixelmap_from(pixels, length);
-        drop(sketch);
-        built
+        pixelmap_from(pixels, length)
     }
 }
 
@@ -475,8 +500,8 @@ fn file_name_of(path: &str) -> String {
 }
 
 /// 扩展名，统一成小写，没有就返回空串。
-fn extension_of(path: &str) -> String {
-    file_name_of(path)
+fn extension_of(file_name: &str) -> String {
+    file_name
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase())
         .unwrap_or_default()
@@ -499,32 +524,33 @@ struct Pending {
 
 // 结束通知不在发起拖拽的那条线程上进来，这一份要跨线程交回。
 //
-// SAFETY: 跨线程移动的只是两个地址，回调里不解引用它们，只把盒子挪进 RETIRED；真正
-// 碰这两个对象的解注册与释放都在发起拖拽的 ArkUI 线程上做，不会有两个线程同时用。
+// SAFETY: 结束通知只把这一份整个搬进 RETIRED，不碰它指向的任何对象；碰这些对象的解注册
+// 与释放都留到发起拖拽的 ArkUI 线程上下一次开始时做，不会有两个线程同时用。
 unsafe impl Send for Pending {}
 
-/// 上一次拖拽留下的东西，等下一次拖拽开始时才收。
+/// 已经结束、还没收走的那些拖拽，等下一次拖拽开始时一起收。
 ///
 /// 系统没有任何回调告诉我们落入动画什么时候放完，结束通知到得太早：那一刻它还要用
-/// action 与跟手图做回落。下一次拖拽开始是唯一能确定上一份彻底没用的时刻，所以这两样
-/// 一直留到那时。最多只留一份。
-static RETIRED: std::sync::Mutex<Option<Pending>> = std::sync::Mutex::new(None);
+/// action 与跟手图做回落。下一次拖拽开始是唯一能确定它彻底没用的时刻，所以一直留到那时。
+static RETIRED: std::sync::Mutex<Vec<Pending>> = std::sync::Mutex::new(Vec::new());
 
-/// 收走上一份。
+/// 收走已经结束的那些。
 ///
-/// SAFETY: 只在发起拖拽的 ArkUI 线程上调用，与 RETIRED 的写入是同一个线程。
+/// SAFETY: 只在发起拖拽的 ArkUI 线程上调用，RETIRED 的写入也落在那条线程上。
 unsafe fn release_retired() {
-    let previous = {
+    let retired = {
         let mut slot = match RETIRED.lock() {
             Ok(slot) => slot,
             Err(poisoned) => poisoned.into_inner(),
         };
-        slot.take()
+        std::mem::take(&mut *slot)
     };
-    let Some(previous) = previous else {
-        return;
-    };
-    unsafe { discard(previous) };
+    for held in retired {
+        unsafe {
+            ndk::OH_ArkUI_DragAction_UnregisterStatusListener(held.action);
+            discard(held);
+        }
+    }
 }
 
 /// 还回一份拖拽持有的全部对象。
@@ -547,8 +573,8 @@ unsafe fn discard(held: Pending) {
 
 /// 系统通知拖拽发起或结束时进来。
 ///
-/// 结束那一次只解注册并把这一份挪进 RETIRED。action 与跟手图的释放要等到系统把落入
-/// 动画放完，而那之后再也没有回调，只能留到下一次拖拽。
+/// 结束那一次只把这一份挪进 RETIRED。action 与跟手图的释放要等到系统把落入动画放完，
+/// 而那之后再也没有回调，只能留到下一次拖拽时连同解注册一起做。
 unsafe extern "C" fn on_status(
     info: *mut ndk::ArkUI_DragAndDropInfo,
     user_data: *mut std::ffi::c_void,
@@ -560,26 +586,49 @@ unsafe extern "C" fn on_status(
     if status != ndk::ARKUI_DRAG_STATUS_ENDED {
         return;
     }
-    let pending = unsafe { Box::from_raw(user_data as *mut Pending) };
-    unsafe { ndk::OH_ArkUI_DragAction_UnregisterStatusListener(pending.action) };
-    let previous = {
-        let mut slot = match RETIRED.lock() {
-            Ok(slot) => slot,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        slot.replace(*pending)
+    // SAFETY: 这个地址是发起拖拽时交出去的那一个盒子，到这里才取回它的所有权。
+    let pending = unsafe { Box::from_raw(user_data.cast::<Pending>()) };
+    let mut slot = match RETIRED.lock() {
+        Ok(slot) => slot,
+        Err(poisoned) => poisoned.into_inner(),
     };
-    // 连着拖第二次时上一份还没被下一次开始收走，这里替它收。
-    if let Some(previous) = previous {
-        unsafe { discard(previous) };
-    }
+    slot.push(*pending);
     log::info(log::Component::Surface, "drag: ended");
 }
 
-/// 往这次拖拽的数据里加一个文件。失败时已经建出来的东西就地释放。
+/// 加一条记录时建出来的两样东西。中间任何一步失败都由 Drop 还回去，成功时用 `hand_over`
+/// 把两边一并交出去。
+struct RecordGuard {
+    record: *mut ndk::OH_UdmfRecord,
+    uri: *mut ndk::OH_UdsFileUri,
+}
+
+impl RecordGuard {
+    /// 记录并进 data 之后归它，地址对象由调用方留到系统把数据序列化完。
+    fn hand_over(mut self) -> *mut ndk::OH_UdsFileUri {
+        let uri = self.uri;
+        self.record = std::ptr::null_mut();
+        self.uri = std::ptr::null_mut();
+        uri
+    }
+}
+
+impl Drop for RecordGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.uri.is_null() {
+                ndk::OH_UdsFileUri_Destroy(self.uri);
+            }
+            if !self.record.is_null() {
+                ndk::OH_UdmfRecord_Destroy(self.record);
+            }
+        }
+    }
+}
+
+/// 往这次拖拽的数据里加一个文件。
 ///
-/// 成功时把文件地址对象留在 `uris` 里：记录存的是它的指针，要一直活到系统把数据序列化
-/// 完。
+/// 成功时把地址对象留在 `uris` 里：记录存的是它的指针，要一直活到系统把数据序列化完。
 ///
 /// SAFETY: 只用手上这两个对象，都由调用方持有到本函数返回之后。
 unsafe fn add_entry(
@@ -587,59 +636,50 @@ unsafe fn add_entry(
     entry: &Entry,
     uris: &mut Vec<*mut ndk::OH_UdsFileUri>,
 ) -> Result<(), &'static str> {
-    let record = unsafe { ndk::OH_UdmfRecord_Create() };
-    if record.is_null() {
+    let mut held = RecordGuard {
+        record: unsafe { ndk::OH_UdmfRecord_Create() },
+        uri: std::ptr::null_mut(),
+    };
+    if held.record.is_null() {
         return Err("has no record");
     }
     let Some(address) = file_uri(&entry.path) else {
-        unsafe { ndk::OH_UdmfRecord_Destroy(record) };
         return Err("could not be turned into a uri");
     };
     let Ok(text) = CString::new(address) else {
-        unsafe { ndk::OH_UdmfRecord_Destroy(record) };
         return Err("holds a NUL");
     };
-    let uri = unsafe { ndk::OH_UdsFileUri_Create() };
-    if uri.is_null() {
-        unsafe { ndk::OH_UdmfRecord_Destroy(record) };
+    held.uri = unsafe { ndk::OH_UdsFileUri_Create() };
+    if held.uri.is_null() {
         return Err("has no unified file uri");
     }
-    let set = unsafe { ndk::OH_UdsFileUri_SetFileUri(uri, text.as_ptr()) };
+    let set = unsafe { ndk::OH_UdsFileUri_SetFileUri(held.uri, text.as_ptr()) };
     let typed = if set == 0 {
         let kind = if entry.is_dir {
             c"general.folder"
         } else {
             c"general.file"
         };
-        unsafe { ndk::OH_UdsFileUri_SetFileType(uri, kind.as_ptr()) }
+        unsafe { ndk::OH_UdsFileUri_SetFileType(held.uri, kind.as_ptr()) }
     } else {
         set
     };
     let added = if typed == 0 {
-        unsafe { ndk::OH_UdmfRecord_AddFileUri(record, uri) }
+        unsafe { ndk::OH_UdmfRecord_AddFileUri(held.record, held.uri) }
     } else {
         typed
     };
     if added != 0 {
-        unsafe {
-            ndk::OH_UdsFileUri_Destroy(uri);
-            ndk::OH_UdmfRecord_Destroy(record);
-        }
         return Err("was refused");
     }
-    // 并进 data 之后记录归它，这一侧不再释放。
-    if unsafe { ndk::OH_UdmfData_AddRecord(data, record) } != 0 {
-        unsafe {
-            ndk::OH_UdsFileUri_Destroy(uri);
-            ndk::OH_UdmfRecord_Destroy(record);
-        }
+    if unsafe { ndk::OH_UdmfData_AddRecord(data, held.record) } != 0 {
         return Err("could not join the drag");
     }
-    uris.push(uri);
+    uris.push(held.hand_over());
     Ok(())
 }
 
-/// 发起一次拖拽。id 指名窗口，arg 是要拖的文件。
+/// 发起一次拖拽。id 指名窗口，arg 是要拖的文件与按下时的起点。
 pub fn start(id: &[u8], arg: &[u8]) {
     let Ok(name) = CString::new(id) else {
         log::error(log::Component::Surface, "drag: window id holds a NUL");
@@ -650,11 +690,9 @@ pub fn start(id: &[u8], arg: &[u8]) {
         log::warn(log::Component::Surface, "drag: the window has no node");
         return;
     }
-    let entries = parse(arg);
-    if entries.is_empty() {
-        log::warn(log::Component::Surface, "drag: nothing to drag");
+    let Some(entries) = parse(arg) else {
         return;
-    }
+    };
     // SAFETY: 下面每一次调用都只在这一段里用它自己刚建出来的对象，建不出来就停。
     unsafe {
         // 上一次的那一份到这里才确定没用了：系统早已把它的落入动画放完。
@@ -696,11 +734,15 @@ pub fn start(id: &[u8], arg: &[u8]) {
         // 从 SetData 返回之后这份数据归 DragAction，系统在拖拽期间要读它；这一侧不再
         // 释放，释放了系统读到的就是已经还给分配器的那一块。
         let preview = build_preview(&entries[0]);
-        let mut previews: Box<[*mut ndk::OH_PixelmapNative]> = Box::new([preview]);
+        // 数组要活到 DragAction 释放之后，所以交给 Pending 持有。
+        let mut previews: Box<[*mut ndk::OH_PixelmapNative]> = Box::new([]);
         if preview.is_null() {
             log::warn(log::Component::Surface, "drag: carrying no preview");
-        } else if ndk::OH_ArkUI_DragAction_SetPixelMaps(action, previews.as_mut_ptr(), 1) != 0 {
-            log::warn(log::Component::Surface, "drag: the preview was refused");
+        } else {
+            previews = Box::new([preview]);
+            if ndk::OH_ArkUI_DragAction_SetPixelMaps(action, previews.as_mut_ptr(), 1) != 0 {
+                log::warn(log::Component::Surface, "drag: the preview was refused");
+            }
         }
         let pending = Box::into_raw(Box::new(Pending {
             action,
@@ -724,7 +766,8 @@ pub fn start(id: &[u8], arg: &[u8]) {
             return;
         }
         ndk::OH_ArkUI_DragAction_SetPointerId(action, 0);
-        // 跟手点是光标在那张图上的位置，给中心就等于让图跟着光标居中走。
+        // 跟手点相对跟手图的左上角。给中心等于让图跟着光标居中走；按下的位置与图差得
+        // 很远，拿它当跟手点会把整张图甩到别处。
         ndk::OH_ArkUI_DragAction_SetTouchPointX(action, PREVIEW_WIDTH / 2.0);
         ndk::OH_ArkUI_DragAction_SetTouchPointY(action, PREVIEW_HEIGHT / 2.0);
         let code = ndk::OH_ArkUI_StartDrag(action);

@@ -939,13 +939,8 @@ pub fn pointer_up(id: &str, x: f32, y: f32, button: u32) {
     });
 }
 
-/// 一次拖出窗口的文件，连同起点，写成宿主侧发起拖拽要的那份载荷。
-///
-/// 起点是相对窗口的，系统的拖拽预览从这里长出来，与指针当前所在处一致。
-pub(crate) fn drag_payload(
-    payload: &crate::ExternalDragPayload,
-    point: crate::Point<crate::Pixels>,
-) -> String {
+/// 一次拖出窗口的文件，写成宿主侧发起拖拽要的那份载荷。
+pub(crate) fn drag_payload(payload: &crate::ExternalDragPayload) -> String {
     let crate::ExternalDragPayload::Files(paths) = payload;
     let entries: Vec<serde_json::Value> = paths
         .entries()
@@ -960,11 +955,7 @@ pub(crate) fn drag_payload(
             ])
         })
         .collect();
-    json_object(vec![
-        ("entries", serde_json::Value::Array(entries)),
-        (fields::X, serde_json::Value::from(f32::from(point.x))),
-        (fields::Y, serde_json::Value::from(f32::from(point.y))),
-    ])
+    json_object(vec![("entries", serde_json::Value::Array(entries))])
 }
 
 pub fn pointer_move(id: &str, x: f32, y: f32) {
@@ -1095,10 +1086,7 @@ fn run_queued_input(platform: &OhosPlatform) {
             input_queue::Input::Ime { command } => {
                 platform.handle_ime(command);
             }
-            input_queue::Input::ImeFor {
-                window_id,
-                command,
-            } => {
+            input_queue::Input::ImeFor { window_id, command } => {
                 platform.handle_ime_for(&window_id, command);
             }
         }
