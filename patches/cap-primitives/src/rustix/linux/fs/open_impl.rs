@@ -12,6 +12,7 @@ use crate::fs::is_same_file;
 use crate::fs::{OpenOptions, manually};
 use std::path::Path;
 use std::{fs, io};
+// OHOS builds the body below out, which leaves these imports unused.
 #[cfg_attr(target_env = "ohos", allow(unused_imports))]
 #[cfg(target_os = "linux")]
 use {
@@ -53,9 +54,9 @@ pub(crate) fn open_impl(
 /// 在 OHOS 上直接报 `ENOSYS`。
 ///
 /// 应用带着一层 seccomp 过滤器，`openat2`（aarch64 编号 437）被策略拒绝，而且拒绝的
-/// 形式是 SIGSYS 终止进程，所以连"探测一下是否可用"都做不到。四个调用方
+/// 形式是 SIGSYS 终止进程，所以连“探测一下是否可用”都做不到。四个调用方
 /// （`open_impl`、`stat_impl`、`canonicalize_impl`、`open_entry_impl`）都已经把
-/// `ENOSYS` 当成"没有 openat2"处理，会退回 `manually::*` 的逐段解析。
+/// `ENOSYS` 当成“没有 openat2”处理，会退回 `manually::*` 的逐段解析。
 #[cfg(all(target_os = "linux", target_env = "ohos"))]
 pub(crate) fn open_beneath(
     _start: &fs::File,

@@ -8,10 +8,17 @@ use std::mem;
 use std::os::unix::io::{AsRawFd, IntoRawFd, RawFd};
 use std::time::Duration;
 
-#[cfg(target_vendor = "apple")]
-use libc::SO_NOSIGPIPE;
 use libc::{AF_UNIX, c_int, sockaddr, socklen_t};
 use libc::{EINVAL, F_DUPFD_CLOEXEC, dup, fcntl};
+#[cfg(not(target_os = "haiku"))]
+use libc::{FIOCLEX, FIONCLEX};
+use libc::{FIONBIO, ioctl};
+use libc::{SO_ERROR, SOL_SOCKET, c_void, getsockopt};
+use libc::{accept, close, listen, socket, socketpair};
+use libc::{bind, connect, getpeername, getsockname};
+// OHOS inherits musl's deprecated timeval/time_t aliases.
+#[cfg(target_vendor = "apple")]
+use libc::SO_NOSIGPIPE;
 #[cfg(not(any(
     target_vendor = "apple",
     target_os = "haiku",
@@ -20,16 +27,10 @@ use libc::{EINVAL, F_DUPFD_CLOEXEC, dup, fcntl};
 use libc::{ENOSYS, accept4};
 #[cfg(any(target_os = "illumos", target_os = "solaris"))]
 use libc::{F_GETFD, F_SETFD, FD_CLOEXEC};
-#[cfg(not(target_os = "haiku"))]
-use libc::{FIOCLEX, FIONCLEX};
-use libc::{FIONBIO, ioctl};
-use libc::{SO_ERROR, SOL_SOCKET, c_void, getsockopt};
 #[cfg_attr(any(target_env = "musl", target_env = "ohos"), allow(deprecated))]
 use libc::{SO_RCVTIMEO, SO_SNDTIMEO, setsockopt, time_t, timeval};
 #[cfg(not(any(target_vendor = "apple", target_os = "haiku")))]
 use libc::{SOCK_CLOEXEC, SOCK_NONBLOCK};
-use libc::{accept, close, listen, socket, socketpair};
-use libc::{bind, connect, getpeername, getsockname};
 
 use crate::addr::*;
 

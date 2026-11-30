@@ -3,11 +3,12 @@
 use super::error::*;
 use super::{Direction, poll};
 use crate::alsa;
+use ::alloc::borrow::Cow;
+use ::alloc::boxed::Box;
+use core::ffi::CStr;
+use core::str::{FromStr, Split};
+use core::{cell, fmt, mem, ptr, slice, time};
 use libc::{c_int, c_long, c_short, c_uchar, c_uint, c_void, pollfd, size_t};
-use std::borrow::Cow;
-use std::ffi::CStr;
-use std::str::{FromStr, Split};
-use std::{cell, fmt, mem, ptr, slice, time};
 
 // Workaround for improper alignment of snd_seq_ev_ext_t in alsa-sys
 #[repr(packed)]
@@ -21,6 +22,7 @@ struct EvExtPacked {
 /// To access the functions `event_input`, `event_input_pending` and `set_input_buffer_size`,
 /// you first have to obtain an instance of `Input` by calling `input()`. Only one instance of
 /// `Input` may exist at any time for a given `Seq`.
+#[derive(Debug)]
 pub struct Seq(*mut alsa::snd_seq_t, cell::Cell<bool>);
 
 unsafe impl Send for Seq {}
@@ -219,6 +221,7 @@ impl Seq {
 /// directly reference the sequencer's input buffer for variable-length messages (e.g. Sysex).
 ///
 /// Note: Only one `Input` object is allowed in scope at a time.
+#[derive(Debug)]
 pub struct Input<'a>(&'a Seq);
 
 impl<'a> Drop for Input<'a> {
@@ -332,6 +335,10 @@ impl ClientInfo {
         let c = unsafe { alsa::snd_seq_client_info_get_name(self.0) };
         from_const("snd_seq_client_info_get_name", c)
     }
+
+    pub fn get_card(&self) -> Result<i32> {
+        acheck!(snd_seq_client_info_get_card(self.0))
+    }
 }
 
 impl fmt::Debug for ClientInfo {
@@ -340,7 +347,7 @@ impl fmt::Debug for ClientInfo {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 /// Iterates over clients connected to the seq API (both kernel and userspace clients).
 pub struct ClientIter<'a>(&'a Seq, i32);
 
@@ -506,7 +513,7 @@ impl fmt::Debug for PortInfo {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 /// Iterates over clients connected to the seq API (both kernel and userspace clients).
 pub struct PortIter<'a>(&'a Seq, i32, i32);
 
@@ -597,9 +604,9 @@ pub struct Addr {
 }
 
 impl FromStr for Addr {
-    type Err = Box<dyn std::error::Error>;
+    type Err = Box<dyn core::error::Error>;
 
-    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+    fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
         let mut split: Split<'_, char> = s.trim().split(':');
         let client = split.next().ok_or("no client provided")?.parse::<i32>()?;
         let port = split.next().ok_or("no port provided")?.parse::<i32>()?;
@@ -632,6 +639,7 @@ impl Addr {
 }
 
 /// [snd_seq_port_subscribe_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___seq_subscribe.html) wrapper
+#[derive(Debug)]
 pub struct PortSubscribe(*mut alsa::snd_seq_port_subscribe_t);
 
 unsafe impl Send for PortSubscribe {}
@@ -719,7 +727,7 @@ impl PortSubscribe {
 }
 
 /// [snd_seq_query_subs_type_t](https://www.alsa-project.org/alsa-doc/alsa-lib/group___seq_subscribe.html) wrapper
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub enum QuerySubsType {
     READ = alsa::SND_SEQ_QUERY_SUBS_READ as isize,
     WRITE = alsa::SND_SEQ_QUERY_SUBS_WRITE as isize,
@@ -787,7 +795,7 @@ impl QuerySubscribe {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 /// Iterates over port subscriptions for a given client:port/type.
 pub struct PortSubscribeIter<'a> {
     seq: &'a Seq,
@@ -923,7 +931,7 @@ impl<'a> Event<'a> {
             );
             Some(Cow::Borrowed({
                 let zz: &EvExtPacked =
-                    &*(&(*z).data as *const alsa::snd_seq_event__bindgen_ty_1 as *const _);
+                    &*(&(*z).data as *const alsa::snd_seq_event_data as *const _);
                 slice::from_raw_parts((*zz).ptr as *mut u8, (*zz).len as usize)
             }))
         } else {
@@ -945,7 +953,7 @@ impl<'a> Event<'a> {
             None => panic!("event type requires variable-length data, but none was provided"),
         };
         let z: &mut EvExtPacked =
-            unsafe { &mut *(&mut self.0.data as *mut alsa::snd_seq_event__bindgen_ty_1 as *mut _) };
+            unsafe { &mut *(&mut self.0.data as *mut alsa::snd_seq_event_data as *mut _) };
         z.len = slice.len() as c_uint;
         z.ptr = slice.as_ptr() as *mut c_void;
     }
@@ -1197,7 +1205,7 @@ pub struct EvNote {
 impl EventData for EvNote {
     fn get_data(ev: &Event) -> Self {
         let z: &alsa::snd_seq_ev_note_t =
-            unsafe { &*(&ev.0.data as *const alsa::snd_seq_event__bindgen_ty_1 as *const _) };
+            unsafe { &*(&ev.0.data as *const alsa::snd_seq_event_data as *const _) };
         EvNote {
             channel: z.channel as u8,
             note: z.note as u8,
@@ -1214,7 +1222,7 @@ impl EventData for EvNote {
     }
     fn set_data(&self, ev: &mut Event) {
         let z: &mut alsa::snd_seq_ev_note_t =
-            unsafe { &mut *(&mut ev.0.data as *mut alsa::snd_seq_event__bindgen_ty_1 as *mut _) };
+            unsafe { &mut *(&mut ev.0.data as *mut alsa::snd_seq_event_data as *mut _) };
         z.channel = self.channel as c_uchar;
         z.note = self.note as c_uchar;
         z.velocity = self.velocity as c_uchar;
@@ -1233,7 +1241,7 @@ pub struct EvCtrl {
 impl EventData for EvCtrl {
     fn get_data(ev: &Event) -> Self {
         let z: &alsa::snd_seq_ev_ctrl_t =
-            unsafe { &*(&ev.0.data as *const alsa::snd_seq_event__bindgen_ty_1 as *const _) };
+            unsafe { &*(&ev.0.data as *const alsa::snd_seq_event_data as *const _) };
         EvCtrl {
             channel: z.channel as u8,
             param: z.param as u32,
@@ -1259,7 +1267,7 @@ impl EventData for EvCtrl {
     }
     fn set_data(&self, ev: &mut Event) {
         let z: &mut alsa::snd_seq_ev_ctrl_t =
-            unsafe { &mut *(&mut ev.0.data as *mut alsa::snd_seq_event__bindgen_ty_1 as *mut _) };
+            unsafe { &mut *(&mut ev.0.data as *mut alsa::snd_seq_event_data as *mut _) };
         z.channel = self.channel as c_uchar;
         z.param = self.param as c_uint;
         z.value = self.value as c_int;
@@ -1269,7 +1277,7 @@ impl EventData for EvCtrl {
 impl EventData for Addr {
     fn get_data(ev: &Event) -> Self {
         let z: &alsa::snd_seq_addr_t =
-            unsafe { &*(&ev.0.data as *const alsa::snd_seq_event__bindgen_ty_1 as *const _) };
+            unsafe { &*(&ev.0.data as *const alsa::snd_seq_event_data as *const _) };
         Addr {
             client: z.client as i32,
             port: z.port as i32,
@@ -1288,7 +1296,7 @@ impl EventData for Addr {
     }
     fn set_data(&self, ev: &mut Event) {
         let z: &mut alsa::snd_seq_addr_t =
-            unsafe { &mut *(&mut ev.0.data as *mut alsa::snd_seq_event__bindgen_ty_1 as *mut _) };
+            unsafe { &mut *(&mut ev.0.data as *mut alsa::snd_seq_event_data as *mut _) };
         z.client = self.client as c_uchar;
         z.port = self.port as c_uchar;
     }
@@ -1469,9 +1477,8 @@ impl EventData for EvResult {
 
 alsa_enum!(
     /// [SND_SEQ_EVENT_xxx](http://www.alsa-project.org/alsa-doc/alsa-lib/group___seq_events.html) constants
-
-    EventType, ALL_EVENT_TYPES[59],
-
+    EventType,
+    ALL_EVENT_TYPES[59],
     Bounce = SND_SEQ_EVENT_BOUNCE,
     Chanpress = SND_SEQ_EVENT_CHANPRESS,
     ClientChange = SND_SEQ_EVENT_CLIENT_CHANGE,
@@ -1534,6 +1541,7 @@ alsa_enum!(
 );
 
 /// [snd_seq_queue_tempo_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___seq_queue.html) wrapper
+#[derive(Debug)]
 pub struct QueueTempo(*mut alsa::snd_seq_queue_tempo_t);
 
 unsafe impl Send for QueueTempo {}
@@ -1589,6 +1597,7 @@ impl QueueTempo {
 }
 
 /// [snd_seq_queue_status_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___seq_queue.html) wrapper
+#[derive(Debug)]
 pub struct QueueStatus(*mut alsa::snd_seq_queue_status_t);
 
 unsafe impl Send for QueueStatus {}
@@ -1633,6 +1642,7 @@ impl QueueStatus {
 }
 
 /// [snd_seq_remove_events_t](https://www.alsa-project.org/alsa-doc/alsa-lib/group___seq_event.html) wrapper
+#[derive(Debug)]
 pub struct RemoveEvents(*mut alsa::snd_seq_remove_events_t);
 
 unsafe impl Send for RemoveEvents {}
@@ -1735,6 +1745,7 @@ impl RemoveEvents {
 /// [snd_midi_event_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___m_i_d_i___event.html) Wrapper
 ///
 /// Sequencer event <-> MIDI byte stream coder
+#[derive(Debug)]
 pub struct MidiEvent(*mut alsa::snd_midi_event_t);
 
 impl Drop for MidiEvent {
@@ -1808,20 +1819,22 @@ impl MidiEvent {
 
 #[test]
 fn print_seqs() {
-    use std::ffi::CString;
+    extern crate std;
+    use ::alloc::ffi::CString;
+    use ::alloc::vec::Vec;
     let s = super::Seq::open(None, None, false).unwrap();
     s.set_client_name(&CString::new("rust_test_print_seqs").unwrap())
         .unwrap();
     let clients: Vec<_> = ClientIter::new(&s).collect();
     for a in &clients {
         let ports: Vec<_> = PortIter::new(&s, a.get_client()).collect();
-        println!("{:?}: {:?}", a, ports);
+        std::println!("{:?}: {:?}", a, ports);
     }
 }
 
 #[test]
 fn seq_subscribe() {
-    use std::ffi::CString;
+    use ::alloc::ffi::CString;
     let s = super::Seq::open(None, None, false).unwrap();
     s.set_client_name(&CString::new("rust_test_seq_subscribe").unwrap())
         .unwrap();
@@ -1840,7 +1853,8 @@ fn seq_subscribe() {
 
 #[test]
 fn seq_loopback() {
-    use std::ffi::CString;
+    extern crate std;
+    use ::alloc::ffi::CString;
     let s = super::Seq::open(Some(&CString::new("default").unwrap()), None, false).unwrap();
     s.set_client_name(&CString::new("rust_test_seq_loopback").unwrap())
         .unwrap();
@@ -1868,7 +1882,7 @@ fn seq_loopback() {
         port: dport,
     });
     s.subscribe_port(&subs).unwrap();
-    println!("Connected {:?} to {:?}", subs.get_sender(), subs.get_dest());
+    std::println!("Connected {:?} to {:?}", subs.get_sender(), subs.get_dest());
 
     // Send a note!
     let note = EvNote {
@@ -1882,14 +1896,14 @@ fn seq_loopback() {
     e.set_subs();
     e.set_direct();
     e.set_source(sport);
-    println!("Sending {:?}", e);
+    std::println!("Sending {:?}", e);
     s.event_output(&mut e).unwrap();
     s.drain_output().unwrap();
 
     // Receive the note!
     let mut input = s.input();
     let e2 = input.event_input().unwrap();
-    println!("Receiving {:?}", e2);
+    std::println!("Receiving {:?}", e2);
     assert_eq!(e2.get_type(), EventType::Noteon);
     assert_eq!(e2.get_data(), Some(note));
 }
@@ -1910,7 +1924,7 @@ fn seq_decode_sysex() {
     let sysex = [0xf0, 1, 2, 3, 4, 5, 6, 7, 0xf7];
     let mut ev = Event::new_ext(EventType::Sysex, &sysex[..]);
     let me = MidiEvent::new(0).unwrap();
-    let mut buffer = vec![0; sysex.len()];
+    let mut buffer = ::alloc::vec![0; sysex.len()];
     assert_eq!(me.decode(&mut buffer[..], &mut ev).unwrap(), sysex.len());
     assert_eq!(buffer, sysex);
 }
@@ -1918,7 +1932,7 @@ fn seq_decode_sysex() {
 #[test]
 #[should_panic]
 fn seq_get_input_twice() {
-    use std::ffi::CString;
+    use ::alloc::ffi::CString;
     let s = super::Seq::open(None, None, false).unwrap();
     s.set_client_name(&CString::new("rust_test_seq_get_input_twice").unwrap())
         .unwrap();
@@ -1975,7 +1989,7 @@ fn seq_has_data() {
 }
 
 #[test]
-fn seq_remove_events() -> std::result::Result<(), Box<dyn std::error::Error>> {
+fn seq_remove_events() -> core::result::Result<(), Box<dyn core::error::Error>> {
     let info = RemoveEvents::new()?;
 
     info.set_condition(Remove::INPUT | Remove::DEST | Remove::TIME_BEFORE | Remove::TAG_MATCH);
@@ -2011,6 +2025,8 @@ fn seq_remove_events() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn seq_portsubscribeiter() {
+    use ::alloc::vec::Vec;
+
     let s = super::Seq::open(None, None, false).unwrap();
 
     // Create ports

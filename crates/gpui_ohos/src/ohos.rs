@@ -1004,6 +1004,8 @@ pub fn scroll(id: &str, x: f32, y: f32, delta_x: f32, delta_y: f32, phase: i32) 
         2 => crate::TouchPhase::Ended,
         _ => crate::TouchPhase::Moved,
     };
+    // 宿主把鼠标滚轮与触摸拖拽都送到这里，两者在 GPUI 眼里都是指针滚动：触摸的
+    // 动量由 input_router 自己算，标成 Touch 会让 GPUI 再叠一层。
     let id = id.to_string();
     post(move |platform| {
         for window in platform.route_targets(&id) {
@@ -1011,6 +1013,7 @@ pub fn scroll(id: &str, x: f32, y: f32, delta_x: f32, delta_y: f32, phase: i32) 
                 crate::point(crate::px(x), crate::px(y)),
                 crate::point(crate::px(delta_x), crate::px(delta_y)),
                 phase,
+                crate::ScrollSource::Pointer,
             );
         }
     });
@@ -1071,9 +1074,8 @@ fn run_queued_input(platform: &OhosPlatform) {
                     key_char,
                 };
                 vk::log(&format!(
-                    "[gpui_ohos] dispatch {} {}",
-                    if down { "down" } else { "up" },
-                    keystroke
+                    "[gpui_ohos] dispatch {} {keystroke:?}",
+                    if down { "down" } else { "up" }
                 ));
                 platform.dispatch_key(&window_id, down, keystroke, text_fallback);
             }

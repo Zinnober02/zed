@@ -3,9 +3,10 @@
 //! A tiny wrapper around libc's poll system call.
 
 use super::error::*;
+use ::alloc::vec;
+use ::alloc::vec::Vec;
 use libc;
 pub use libc::pollfd;
-use std::io;
 
 bitflags! {
     #[repr(transparent)]
@@ -70,8 +71,20 @@ pub fn poll(fds: &mut [pollfd], timeout: i32) -> Result<usize> {
     if r >= 0 {
         Ok(r as usize)
     } else {
-        from_code("poll", -io::Error::last_os_error().raw_os_error().unwrap())
+        #[cfg(feature = "std")]
+        {
+            from_code(
+                "poll",
+                -std::io::Error::last_os_error()
+                    .raw_os_error()
+                    .unwrap_or_default(),
+            )
             .map(|_| unreachable!())
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            from_code("poll", -unsafe { super::error::errno }).map(|_| unreachable!())
+        }
     }
 }
 

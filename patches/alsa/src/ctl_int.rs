@@ -5,10 +5,11 @@ use super::mixer::MilliBel;
 use super::pcm::Info;
 use crate::alsa;
 use crate::{Card, poll};
+use ::alloc::ffi::CString;
+use core::cell::UnsafeCell;
+use core::ffi::CStr;
+use core::{cmp, fmt, mem, ptr};
 use libc::{c_int, c_long, c_short, c_uint, c_void, pollfd, size_t};
-use std::cell::UnsafeCell;
-use std::ffi::{CStr, CString};
-use std::{cmp, fmt, mem, ptr};
 
 /// We prefer not to allocate for every ElemId, ElemInfo or ElemValue.
 /// But we don't know if these will increase in the future or on other platforms.
@@ -20,6 +21,7 @@ const ELEM_ID_SIZE: usize = 64;
 
 /// [snd_ctl_pcm_next_device](https://www.alsa-project.org/alsa-doc/alsa-lib/control_8c.html#accbb0be6e5ca7361ffec0ea304ed1b05) wrapper.
 /// Iterate over devices of a card.
+#[derive(Debug)]
 pub struct DeviceIter<'a>(&'a Ctl, c_int);
 
 impl<'a> DeviceIter<'a> {
@@ -41,6 +43,7 @@ impl<'a> Iterator for DeviceIter<'a> {
 }
 
 /// [snd_ctl_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___control.html) wrapper
+#[derive(Debug)]
 pub struct Ctl(*mut alsa::snd_ctl_t);
 
 unsafe impl Send for Ctl {}
@@ -59,7 +62,7 @@ impl Ctl {
     }
 
     pub fn from_card(c: &Card, nonblock: bool) -> Result<Ctl> {
-        let s = format!("hw:{}", c.get_index());
+        let s = ::alloc::format!("hw:{}", c.get_index());
         Ctl::open(&CString::new(s).unwrap(), nonblock)
     }
 
@@ -197,6 +200,7 @@ pub fn ctl_ptr(a: &Ctl) -> *mut alsa::snd_ctl_t {
 }
 
 /// [snd_ctl_card_info_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___control.html) wrapper
+#[derive(Debug)]
 pub struct CardInfo(*mut alsa::snd_ctl_card_info_t);
 
 impl Drop for CardInfo {
@@ -248,8 +252,8 @@ impl CardInfo {
 
 alsa_enum!(
     /// [SND_CTL_ELEM_IFACE_xxx](http://www.alsa-project.org/alsa-doc/alsa-lib/group___control.html) constants
-    ElemIface, ALL_ELEMIFACE[7],
-
+    ElemIface,
+    ALL_ELEMIFACE[7],
     Card = SND_CTL_ELEM_IFACE_CARD,
     Hwdep = SND_CTL_ELEM_IFACE_HWDEP,
     Mixer = SND_CTL_ELEM_IFACE_MIXER,
@@ -261,8 +265,8 @@ alsa_enum!(
 
 alsa_enum!(
     /// [SND_CTL_ELEM_TYPE_xxx](http://www.alsa-project.org/alsa-doc/alsa-lib/group___control.html) constants
-    ElemType, ALL_ELEMTYPE[7],
-
+    ElemType,
+    ALL_ELEMTYPE[7],
     None = SND_CTL_ELEM_TYPE_NONE,
     Boolean = SND_CTL_ELEM_TYPE_BOOLEAN,
     Integer = SND_CTL_ELEM_TYPE_INTEGER,
@@ -405,7 +409,7 @@ impl ElemValue {
             None
         } else {
             Some(unsafe {
-                ::std::slice::from_raw_parts(
+                ::core::slice::from_raw_parts(
                     alsa::snd_ctl_elem_value_get_bytes(self.ptr) as *const u8,
                     self.count as usize,
                 )
@@ -469,6 +473,7 @@ impl fmt::Debug for ElemValue {
 }
 
 /// [snd_ctl_elem_info_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___control.html) wrapper
+#[derive(Debug)]
 pub struct ElemInfo(*mut alsa::snd_ctl_elem_info_t);
 
 pub fn elem_info_ptr(a: &ElemInfo) -> *mut alsa::snd_ctl_elem_info_t {
@@ -641,6 +646,7 @@ impl fmt::Debug for ElemId {
 }
 
 /// [snd_ctl_elem_list_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___control.html) wrapper
+#[derive(Debug)]
 pub struct ElemList(*mut alsa::snd_ctl_elem_list_t);
 
 impl Drop for ElemList {
@@ -714,6 +720,7 @@ impl ElemList {
 }
 
 /// [snd_ctl_event_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___control.html) wrapper
+#[derive(Debug)]
 pub struct Event(*mut alsa::snd_ctl_event_t);
 
 impl Drop for Event {
@@ -762,6 +769,7 @@ impl EventMask {
 
 #[test]
 fn print_sizeof() {
+    extern crate std;
     let elemid = unsafe { alsa::snd_ctl_elem_id_sizeof() } as usize;
     let elemvalue = unsafe { alsa::snd_ctl_elem_value_sizeof() } as usize;
     let eleminfo = unsafe { alsa::snd_ctl_elem_info_sizeof() } as usize;
@@ -770,8 +778,10 @@ fn print_sizeof() {
     //    assert!(elemvalue <= ELEM_VALUE_SIZE);
     //    assert!(eleminfo <= ELEM_INFO_SIZE);
 
-    println!(
+    std::println!(
         "Elem id: {}, Elem value: {}, Elem info: {}",
-        elemid, elemvalue, eleminfo
+        elemid,
+        elemvalue,
+        eleminfo
     );
 }

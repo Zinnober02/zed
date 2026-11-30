@@ -1,9 +1,11 @@
 //! Mixer API - Simple Mixer API for mixer control
 //!
 use crate::poll;
+use ::alloc::ffi::CString;
+use ::alloc::string::String;
+use core::ffi::CStr;
+use core::{fmt, mem, ops, ptr};
 use libc::{c_int, c_long, c_short, c_uint, pollfd};
-use std::ffi::{CStr, CString};
-use std::{fmt, mem, ops, ptr};
 
 use super::Round;
 use super::error::*;
@@ -165,7 +167,7 @@ pub struct Elem<'a> {
 }
 
 /// Iterator for all elements of mixer
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub struct Iter<'a> {
     last_handle: *mut alsa::snd_mixer_elem_t,
     mixer: &'a Mixer,
@@ -195,7 +197,8 @@ impl<'a> Iterator for Iter<'a> {
 
 /// Wrapper for [snd_mixer_selem_id_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___simple_mixer.html)
 /// No allocation (uses fixed array)
-// #[derive(Copy, Clone, Debug)]
+// #[derive(Copy, Clone)]
+#[derive(Debug)]
 pub struct SelemId([u8; SELEM_ID_SIZE]);
 
 impl SelemId {
@@ -241,6 +244,7 @@ impl SelemId {
 
 /// Wraps an Elem as a Selem
 // #[derive(Copy, Clone)]
+#[derive(Debug)]
 pub struct Selem<'a>(Elem<'a>);
 
 impl<'a> Selem<'a> {
@@ -637,6 +641,7 @@ impl<'a> ops::Deref for Selem<'a> {
     }
 }
 
+#[derive(Debug)]
 pub struct IterEnum<'a>(&'a Selem<'a>, u32, u32);
 
 impl<'a> Iterator for IterEnum<'a> {
@@ -653,19 +658,19 @@ impl<'a> Iterator for IterEnum<'a> {
 
 alsa_enum!(
     /// Wrapper for [SND_MIXER_SCHN_*](http://www.alsa-project.org/alsa-doc/alsa-lib/group___simple_mixer.html) constants
-    SelemChannelId, ALL_SELEM_CHANNEL_ID[11],
-
-    Unknown     = SND_MIXER_SCHN_UNKNOWN,
-    FrontLeft   = SND_MIXER_SCHN_FRONT_LEFT,
-    FrontRight  = SND_MIXER_SCHN_FRONT_RIGHT,
-    RearLeft    = SND_MIXER_SCHN_REAR_LEFT,
-    RearRight   = SND_MIXER_SCHN_REAR_RIGHT,
+    SelemChannelId,
+    ALL_SELEM_CHANNEL_ID[11],
+    Unknown = SND_MIXER_SCHN_UNKNOWN,
+    FrontLeft = SND_MIXER_SCHN_FRONT_LEFT,
+    FrontRight = SND_MIXER_SCHN_FRONT_RIGHT,
+    RearLeft = SND_MIXER_SCHN_REAR_LEFT,
+    RearRight = SND_MIXER_SCHN_REAR_RIGHT,
     FrontCenter = SND_MIXER_SCHN_FRONT_CENTER,
-    Woofer      = SND_MIXER_SCHN_WOOFER,
-    SideLeft    = SND_MIXER_SCHN_SIDE_LEFT,
-    SideRight   = SND_MIXER_SCHN_SIDE_RIGHT,
-    RearCenter  = SND_MIXER_SCHN_REAR_CENTER,
-    Last        = SND_MIXER_SCHN_LAST,
+    Woofer = SND_MIXER_SCHN_WOOFER,
+    SideLeft = SND_MIXER_SCHN_SIDE_LEFT,
+    SideRight = SND_MIXER_SCHN_SIDE_RIGHT,
+    RearCenter = SND_MIXER_SCHN_REAR_CENTER,
+    Last = SND_MIXER_SCHN_LAST,
 );
 
 impl SelemChannelId {
@@ -682,7 +687,11 @@ impl fmt::Display for SelemChannelId {
 
 #[test]
 fn print_mixer_of_cards() {
+    extern crate std;
     use super::card;
+    use ::alloc::format;
+    use ::alloc::string::ToString;
+    use std::{print, println};
 
     for card in card::Iter::new().map(|c| c.unwrap()) {
         println!(
@@ -805,6 +814,8 @@ fn print_mixer_of_cards() {
 #[test]
 #[ignore]
 fn get_and_set_playback_volume() {
+    extern crate std;
+
     let mixer = Mixer::new("hw:1", false).unwrap();
     let selem = mixer.find_selem(&SelemId::new("Master", 0)).unwrap();
 
@@ -816,7 +827,7 @@ fn get_and_set_playback_volume() {
             break;
         }
     }
-    println!(
+    std::println!(
         "Testing on {} with limits {}-{} on channel {}",
         selem.get_id().get_name().unwrap(),
         rmin,
@@ -828,7 +839,7 @@ fn get_and_set_playback_volume() {
     let new: i64 = rmax / 2;
     assert_ne!(new, old);
 
-    println!("Changing volume of {} from {} to {}", channel, old, new);
+    std::println!("Changing volume of {} from {} to {}", channel, old, new);
     selem.set_playback_volume(channel, new).unwrap();
     let mut result: i64 = selem.get_playback_volume(channel).unwrap();
     assert_eq!(new, result);
@@ -842,6 +853,8 @@ fn get_and_set_playback_volume() {
 #[test]
 #[ignore]
 fn get_and_set_capture_volume() {
+    extern crate std;
+
     let mixer = Mixer::new("hw:1", false).unwrap();
     let selem = mixer.find_selem(&SelemId::new("Capture", 0)).unwrap();
 
@@ -853,7 +866,7 @@ fn get_and_set_capture_volume() {
             break;
         }
     }
-    println!(
+    std::println!(
         "Testing on {} with limits {}-{} on channel {}",
         selem.get_id().get_name().unwrap(),
         rmin,
@@ -865,7 +878,7 @@ fn get_and_set_capture_volume() {
     let new: i64 = rmax / 2;
     assert_ne!(new, old);
 
-    println!("Changing volume of {} from {} to {}", channel, old, new);
+    std::println!("Changing volume of {} from {} to {}", channel, old, new);
     selem.set_capture_volume(channel, new).unwrap();
     let mut result: i64 = selem.get_capture_volume(channel).unwrap();
     assert_eq!(new, result);
@@ -878,8 +891,9 @@ fn get_and_set_capture_volume() {
 
 #[test]
 fn print_sizeof() {
+    extern crate std;
     let selemid = unsafe { alsa::snd_mixer_selem_id_sizeof() } as usize;
 
     assert!(selemid <= SELEM_ID_SIZE);
-    println!("Selem id: {}", selemid);
+    std::println!("Selem id: {}", selemid);
 }

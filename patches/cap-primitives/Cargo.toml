@@ -9,13 +9,6 @@
 # will likely look very different (and much more reasonable).
 # See Cargo.toml.orig for the original contents.
 
-# 本项目补丁，上游没有对应内容：OHOS 应用的 seccomp 策略拒绝 openat2（aarch64 编号 437），
-# 拒绝的形式是 SIGSYS 终止进程，于是上游"探测到不可用就走退路"的办法没有执行机会。
-# 改动只有 src/rustix/linux/fs/open_impl.rs：ohos 上 open_beneath 直接返回 ENOSYS，
-# 交给四个调用方已有的退路（manually::*）做逐段解析。版本号保持 4.0.3 以匹配依赖方的要求。
-# 另删掉 src/fs/manually/open.rs 里没有用到的 `use std::borrow::Cow`：这份副本成为本地包之后，
-# 它的 warning 会出现在每次构建里。
-
 [package]
 edition = "2021"
 name = "cap-primitives"

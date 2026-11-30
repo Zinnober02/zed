@@ -17,11 +17,14 @@
 use super::error::*;
 use super::{Card, Direction};
 use crate::alsa;
+use ::alloc::ffi::CString;
+use ::alloc::string::String;
+use core::ffi::CStr;
+use core::ptr;
 use libc::{c_int, c_void};
-use std::ffi::{CStr, CString};
-use std::ptr;
 
 /// [snd_device_name_hint](http://www.alsa-project.org/alsa-doc/alsa-lib/group___control.html) wrapper
+#[derive(Debug)]
 pub struct HintIter(*mut *mut c_void, isize);
 
 impl Drop for HintIter {
@@ -92,11 +95,12 @@ impl Hint {
 
 #[test]
 fn print_hints() {
+    extern crate std;
     for t in &["pcm", "ctl", "rawmidi", "timer", "seq", "hwdep"] {
-        println!("{} devices:", t);
+        std::println!("{} devices:", t);
         let i = HintIter::new(None, &*CString::new(*t).unwrap()).unwrap();
         for a in i {
-            println!("  {:?}", a)
+            std::println!("  {:?}", a)
         }
     }
 }

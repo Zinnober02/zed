@@ -19,12 +19,13 @@ use raw_window_handle::{
 
 use crate::{
     AtlasTextureKind, Bounds, Capslock, ContentMask, Decorations, DispatchEventResult,
-    ForegroundExecutor, GpuSpecs, Modifiers, MonochromeSprite, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
-    PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, PrimitiveBatch, PromptButton,
-    PromptLevel, Quad, RequestFrameOptions, ScaledPixels, Scene, ScrollDelta, ScrollWheelEvent,
-    Size, TouchPhase, Underline, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControlArea, WindowControls, WindowParams, point, px,
+    ForegroundExecutor, FrameRequestSource, GpuSpecs, Modifiers, MonochromeSprite, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathCurve, PathPaint, PathTile, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PolychromeSprite, PrimitiveBatch, PromptButton, PromptLevel, Quad, RequestFrameOptions,
+    ScaledPixels, Scene, ScrollDelta, ScrollEvent, ScrollSource, Size, TouchPhase, Underline,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
+    WindowParams, WindowVisibility, point, px,
 };
 
 use super::atlas::{AtlasUpload, OhosAtlas};
@@ -85,6 +86,8 @@ pub(crate) struct WindowCallbacks {
     close: Option<Box<dyn FnOnce()>>,
     appearance_changed: Option<Box<dyn FnMut()>>,
     hit_test_window_control: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
+    visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
+    display_changed: Option<Box<dyn FnMut()>>,
 }
 
 impl Default for WindowCallbacks {
@@ -100,6 +103,8 @@ impl Default for WindowCallbacks {
             close: None,
             appearance_changed: None,
             hit_test_window_control: None,
+            visibility_change: None,
+            display_changed: None,
         }
     }
 }
@@ -161,6 +166,9 @@ pub(crate) struct WindowShared {
     click_button: Cell<MouseButton>,
     click_count: Cell<usize>,
     active: Cell<bool>,
+    /// Set while the host reports the window as not shown, which is what makes a
+    /// hidden window stop asking for frames.
+    hidden: Cell<bool>,
     /// Whether the pointer is over this window. Nothing has entered a window before
     /// the host's first hover event.
     hovered: Cell<bool>,
@@ -232,6 +240,7 @@ impl WindowShared {
             click_button: Cell::new(MouseButton::Left),
             click_count: Cell::new(0),
             active: Cell::new(true),
+            hidden: Cell::new(false),
             hovered: Cell::new(false),
             fullscreen: Cell::new(false),
             appearance: Cell::new(WindowAppearance::Light),
@@ -282,6 +291,9 @@ impl WindowShared {
             cb(RequestFrameOptions {
                 require_presentation: self.present_due.get(),
                 force_render: benchmark_enabled(),
+                // 宿主从 vsync 回调直接送这一帧，属于系统回调。
+                signal_at: None,
+                signal_source: FrameRequestSource::NativeCallback,
             });
         }
         self.callbacks.borrow_mut().request_frame = callback;
@@ -690,13 +702,14 @@ impl WindowShared {
             let (width, height) = renderer.size();
             // 场景转顶点：路径细分、字形排版都在这一个调用里，它自己也会随内容涨。
             let build_started = std::time::Instant::now();
-            let (quads, paths, glyphs, sprites, batches) =
+            let (quads, paths, path_curve_vertices, glyphs, sprites, batches) =
                 build_draw_list(scene, width, height, atlas_w, atlas_h, sprite_w, sprite_h);
             super::frame_probe::note_part(super::frame_probe::Part::Build, build_started.elapsed());
             match renderer.render_scene(
                 CLEAR_COLOR,
                 &quads,
                 &paths,
+                &path_curve_vertices,
                 &glyphs,
                 &sprites,
                 &batches,
@@ -820,13 +833,20 @@ impl WindowShared {
         }));
     }
 
-    pub(crate) fn scroll(&self, position: Point<Pixels>, delta: Point<Pixels>, phase: TouchPhase) {
+    pub(crate) fn scroll(
+        &self,
+        position: Point<Pixels>,
+        delta: Point<Pixels>,
+        phase: TouchPhase,
+        source: ScrollSource,
+    ) {
         self.pointer_position.set(position);
-        self.dispatch_input(PlatformInput::ScrollWheel(ScrollWheelEvent {
+        self.dispatch_input(PlatformInput::Scroll(ScrollEvent {
             position,
             delta: ScrollDelta::Pixels(delta),
             modifiers: super::modifiers(),
             touch_phase: phase,
+            source,
         }));
     }
 }
@@ -1063,6 +1083,26 @@ impl PlatformWindow for OhosWindow {
 
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>) {
         self.shared.callbacks.borrow_mut().hover_status_change = Some(callback);
+    }
+
+    /// A window is hidden while the host says it is not shown; nothing else can make
+    /// part of it invisible, because the surface belongs to a single XComponent.
+    fn visibility(&self) -> WindowVisibility {
+        if self.shared.hidden.get() {
+            WindowVisibility::Hidden
+        } else {
+            WindowVisibility::Visible
+        }
+    }
+
+    fn on_visibility_change(&self, callback: Box<dyn FnMut(WindowVisibility)>) {
+        self.shared.callbacks.borrow_mut().visibility_change = Some(callback);
+    }
+
+    /// The display's bounds track the surface size, which the host reports through
+    /// `surface_resized`, so a move to another display is not something it can report.
+    fn on_display_changed(&self, callback: Box<dyn FnMut()>) {
+        self.shared.callbacks.borrow_mut().display_changed = Some(callback);
     }
 
     fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>) {
@@ -1346,65 +1386,63 @@ fn push_underline_primitive(
     true
 }
 
-/// Emits one path. GPUI hands us a triangle list whose st coordinate encodes
-/// quadratic curves, so compute each triangle screen-space st gradient here.
+/// Emits one path as one quad per tile.
+///
+/// The tiles arrive already binned at the display scale and clipped to the paint's
+/// content mask, so the vertex stage only maps them to clip space; the curves stay
+/// in a storage buffer, which the fragment shader indexes per pixel.
 fn push_path_primitive(
     vertices: &mut Vec<super::vk::PathVertex>,
-    path: &Path<ScaledPixels>,
+    tiles: &[PathTile],
+    paints: &[PathPaint],
     screen_width: f32,
     screen_height: f32,
 ) -> bool {
-    let Some(fill) = path.color.as_solid() else {
-        return false;
-    };
-    let fill = fill.to_rgb();
     let before = vertices.len();
-    for triangle in path.vertices.chunks_exact(3) {
-        let points: [(f32, f32); 3] = std::array::from_fn(|index| {
-            (
-                triangle[index].xy_position.x.as_f32(),
-                triangle[index].xy_position.y.as_f32(),
-            )
-        });
-        let st: [(f32, f32); 3] = std::array::from_fn(|index| {
-            (triangle[index].st_position.x, triangle[index].st_position.y)
-        });
-        let dp1 = (points[1].0 - points[0].0, points[1].1 - points[0].1);
-        let dp2 = (points[2].0 - points[0].0, points[2].1 - points[0].1);
-        let ds1 = (st[1].0 - st[0].0, st[1].1 - st[0].1);
-        let ds2 = (st[2].0 - st[0].0, st[2].1 - st[0].1);
-        let determinant = dp1.0 * dp2.1 - dp2.0 * dp1.1;
-        let (st_dx, st_dy) = if determinant.abs() < 1.0e-6 {
-            ((0.0, 0.0), (0.0, 0.0))
-        } else {
-            let inverse = 1.0 / determinant;
-            (
-                (
-                    (ds1.0 * dp2.1 - ds2.0 * dp1.1) * inverse,
-                    (ds1.1 * dp2.1 - ds2.1 * dp1.1) * inverse,
-                ),
-                (
-                    (ds2.0 * dp1.0 - ds1.0 * dp2.0) * inverse,
-                    (ds2.1 * dp1.0 - ds1.1 * dp2.0) * inverse,
-                ),
-            )
+    for tile in tiles {
+        let Some(paint) = paints.get(tile.paint as usize) else {
+            continue;
         };
-        for index in 0..3 {
+        let Some(fill) = paint.color.as_solid() else {
+            continue;
+        };
+        let fill = fill.to_rgb();
+
+        let left = tile.top_left.x;
+        let top = tile.top_left.y;
+        let right = tile.bottom_right.x;
+        let bottom = tile.bottom_right.y;
+        if right <= left || bottom <= top {
+            continue;
+        }
+        let curve_box = [
+            tile.curves_top_left.x,
+            tile.curves_top_left.y,
+            tile.curves_bottom_right.x,
+            tile.curves_bottom_right.y,
+        ];
+        let push = |x: f32, y: f32, vertices: &mut Vec<super::vk::PathVertex>| {
             vertices.push(super::vk::PathVertex {
-                x: points[index].0 / screen_width * 2.0 - 1.0,
-                y: 1.0 - points[index].1 / screen_height * 2.0,
-                st_x: st[index].0,
-                st_y: st[index].1,
-                st_dx_x: st_dx.0,
-                st_dx_y: st_dx.1,
-                st_dy_x: st_dy.0,
-                st_dy_y: st_dy.1,
+                x: x / screen_width * 2.0 - 1.0,
+                y: 1.0 - y / screen_height * 2.0,
+                curve_box,
                 r: fill.r,
                 g: fill.g,
                 b: fill.b,
                 a: fill.a,
+                reference: [tile.reference.x, tile.reference.y],
+                curve_start: tile.curve_start,
+                curve_count: tile.curve_count,
+                backdrop: tile.backdrop,
+                even_odd: u32::from(paint.even_odd.as_bool()),
             });
-        }
+        };
+        push(left, top, vertices);
+        push(right, top, vertices);
+        push(left, bottom, vertices);
+        push(right, top, vertices);
+        push(right, bottom, vertices);
+        push(left, bottom, vertices);
     }
     vertices.len() > before
 }
@@ -1516,6 +1554,7 @@ pub(super) fn build_draw_list(
 ) -> (
     Vec<super::vk::QuadVertex>,
     Vec<super::vk::PathVertex>,
+    Vec<super::vk::PathCurveVertex>,
     Vec<super::vk::GlyphVertex>,
     Vec<super::vk::GlyphVertex>,
     Vec<DrawBatch>,
@@ -1528,6 +1567,8 @@ pub(super) fn build_draw_list(
     let sprite_height = sprite_height as f32;
     let mut quads = Vec::new();
     let mut paths = Vec::new();
+    let mut path_curves: Vec<PathCurve> = Vec::new();
+    let mut path_paints: Vec<PathPaint> = Vec::new();
     let mut glyphs = Vec::new();
     let mut sprites = Vec::new();
     let mut batches = Vec::new();
@@ -1597,11 +1638,22 @@ pub(super) fn build_draw_list(
             }
             PrimitiveBatch::Paths(range) => {
                 for path in &scene.paths[range] {
+                    // 一个 tile 就是一个四顶点的矩形。GPUI 把 tile、曲线与画笔平铺成
+                    // 三张表，曲线那份单独进存储缓冲。
+                    let mut tiles = Vec::new();
+                    // append_to 给出的 curve_start 已经是整张曲线表的全局下标。
+                    path.append_to(&mut path_paints, &mut path_curves, &mut tiles);
                     emit!(
                         paths,
                         DrawPipeline::Paths,
-                        &path.content_mask,
-                        push_path_primitive(&mut paths, path, screen_width, screen_height)
+                        &path.content_mask(),
+                        push_path_primitive(
+                            &mut paths,
+                            &tiles,
+                            &path_paints,
+                            screen_width,
+                            screen_height
+                        )
                     );
                 }
             }
@@ -1653,6 +1705,11 @@ pub(super) fn build_draw_list(
                 surfaces += range.len();
                 unhandled += range.len();
             }
+            // Nothing draws a native view yet; counting them keeps the anomaly
+            // report honest instead of pretending the scene is fully drawn.
+            PrimitiveBatch::NativeViews(range) => {
+                unhandled += range.len();
+            }
         }
     }
 
@@ -1686,7 +1743,18 @@ pub(super) fn build_draw_list(
             unhandled,
         ));
     }
-    (quads, paths, glyphs, sprites, batches)
+    let path_curve_vertices: Vec<super::vk::PathCurveVertex> = path_curves
+        .iter()
+        .map(|curve| super::vk::PathCurveVertex {
+            p0: [curve.p0.x, curve.p0.y],
+            p1: [curve.p1.x, curve.p1.y],
+            a: [curve.a.x, curve.a.y],
+            b: [curve.b.x, curve.b.y],
+            sign: curve.sign,
+            pad: curve.pad,
+        })
+        .collect();
+    (quads, paths, path_curve_vertices, glyphs, sprites, batches)
 }
 
 /// 光标两侧的文本与它的位置，同属一版。

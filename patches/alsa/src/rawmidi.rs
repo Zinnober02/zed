@@ -4,11 +4,14 @@ use super::ctl_int::{Ctl, ctl_ptr};
 use super::error::*;
 use super::{Direction, poll};
 use crate::alsa;
+use ::alloc::ffi::CString;
+use ::alloc::string::{String, ToString};
+use core::ffi::CStr;
+use core::ptr;
 use libc::{c_int, c_short, c_uint, c_void, pollfd, size_t};
-use std::ffi::{CStr, CString};
-use std::{io, ptr};
 
 /// Iterator over [Rawmidi](http://www.alsa-project.org/alsa-doc/alsa-lib/group___raw_midi.html) devices and subdevices
+#[derive(Debug)]
 pub struct Iter<'a> {
     ctl: &'a Ctl,
     device: c_int,
@@ -18,6 +21,7 @@ pub struct Iter<'a> {
 }
 
 /// [snd_rawmidi_info_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___raw_midi.html) wrapper
+#[derive(Debug)]
 pub struct Info(*mut alsa::snd_rawmidi_info_t);
 
 impl Drop for Info {
@@ -78,6 +82,7 @@ impl Info {
 }
 
 /// [snd_rawmidi_info_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___raw_midi.html) wrapper
+#[derive(Debug)]
 pub struct Status(*mut alsa::snd_rawmidi_status_t);
 
 impl Status {
@@ -141,6 +146,7 @@ impl<'a> Iterator for Iter<'a> {
             &mut self.device
         ));
         match r {
+            Err(e) if e.errno() == libc::ENOTTY => return None,
             Err(e) => return Some(Err(e)),
             Ok(_) if self.device == -1 => return None,
             _ => {}
@@ -158,6 +164,7 @@ impl<'a> Iterator for Iter<'a> {
 }
 
 /// [snd_rawmidi_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___raw_midi.html) wrapper
+#[derive(Debug)]
 pub struct Rawmidi(*mut alsa::snd_rawmidi_t);
 
 unsafe impl Send for Rawmidi {}
@@ -244,10 +251,12 @@ impl poll::Descriptors for Rawmidi {
 }
 
 /// Implements `std::io::Read` and `std::io::Write` for `Rawmidi`
+#[derive(Debug)]
 pub struct IO<'a>(&'a Rawmidi);
 
-impl<'a> io::Read for IO<'a> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+#[cfg(feature = "std")]
+impl<'a> std::io::Read for IO<'a> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let r = unsafe {
             alsa::snd_rawmidi_read(
                 (self.0).0,
@@ -256,15 +265,16 @@ impl<'a> io::Read for IO<'a> {
             )
         };
         if r < 0 {
-            Err(io::Error::from_raw_os_error(r as i32))
+            Err(std::io::Error::from_raw_os_error(r as i32))
         } else {
             Ok(r as usize)
         }
     }
 }
 
-impl<'a> io::Write for IO<'a> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+#[cfg(feature = "std")]
+impl<'a> std::io::Write for IO<'a> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let r = unsafe {
             alsa::snd_rawmidi_write(
                 (self.0).0,
@@ -273,21 +283,23 @@ impl<'a> io::Write for IO<'a> {
             )
         };
         if r < 0 {
-            Err(io::Error::from_raw_os_error(r as i32))
+            Err(std::io::Error::from_raw_os_error(r as i32))
         } else {
             Ok(r as usize)
         }
     }
-    fn flush(&mut self) -> io::Result<()> {
+    fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
 }
 
 #[test]
 fn print_rawmidis() {
+    extern crate std;
+
     for a in super::card::Iter::new().map(|a| a.unwrap()) {
         for b in Iter::new(&Ctl::from_card(&a, false).unwrap()).map(|b| b.unwrap()) {
-            println!(
+            std::println!(
                 "Rawmidi {:?} (hw:{},{},{}) {} - {}",
                 b.get_stream(),
                 a.get_index(),

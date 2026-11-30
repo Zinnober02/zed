@@ -1,6 +1,7 @@
 #![allow(
     clippy::match_ref_pats, // looks more optimized with long array
     clippy::needless_borrowed_reference,
+    deprecated // socklen_t::max_value() predates the MAX constant
 )]
 
 use std::io::ErrorKind::*;

@@ -35,11 +35,13 @@
 use super::error::*;
 use super::{ctl_int, poll};
 use crate::{Card, alsa};
+use ::alloc::ffi::CString;
+use core::ffi::CStr;
+use core::ptr;
 use libc::{c_int, c_short, c_uint, pollfd};
-use std::ffi::{CStr, CString};
-use std::ptr;
 
 /// [snd_hctl_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___h_control.html) wrapper
+#[derive(Debug)]
 pub struct HCtl(*mut alsa::snd_hctl_t);
 
 unsafe impl Send for HCtl {}
@@ -66,7 +68,7 @@ impl HCtl {
 
     /// Wrapper around open. You probably want to call `load` afterwards.
     pub fn from_card(c: &Card, nonblock: bool) -> Result<HCtl> {
-        let s = format!("hw:{}", c.get_index());
+        let s = ::alloc::format!("hw:{}", c.get_index());
         HCtl::new(&s, nonblock)
     }
 
@@ -125,6 +127,7 @@ impl poll::Descriptors for HCtl {
 }
 
 /// Iterates over elements for a `HCtl`
+#[derive(Debug)]
 pub struct ElemIter<'a>(&'a HCtl, *mut alsa::snd_hctl_elem_t);
 
 impl<'a> Iterator for ElemIter<'a> {
@@ -144,6 +147,7 @@ impl<'a> Iterator for ElemIter<'a> {
 }
 
 /// [snd_hctl_elem_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___h_control.html) wrapper
+#[derive(Debug)]
 pub struct Elem<'a>(&'a HCtl, *mut alsa::snd_hctl_elem_t);
 
 impl<'a> Elem<'a> {
@@ -169,27 +173,29 @@ impl<'a> Elem<'a> {
 
 #[test]
 fn print_hctls() {
+    extern crate std;
     for a in super::card::Iter::new().map(|x| x.unwrap()) {
-        use std::ffi::CString;
+        use ::alloc::ffi::CString;
         let h = HCtl::open(
-            &CString::new(format!("hw:{}", a.get_index())).unwrap(),
+            &CString::new(::alloc::format!("hw:{}", a.get_index())).unwrap(),
             false,
         )
         .unwrap();
         h.load().unwrap();
-        println!("Card {}:", a.get_name().unwrap());
+        std::println!("Card {}:", a.get_name().unwrap());
         for b in h.elem_iter() {
-            println!("  {:?} - {:?}", b.get_id().unwrap(), b.read().unwrap());
+            std::println!("  {:?} - {:?}", b.get_id().unwrap(), b.read().unwrap());
         }
     }
 }
 
 #[test]
 fn print_jacks() {
+    extern crate std;
     for a in super::card::Iter::new().map(|x| x.unwrap()) {
-        use std::ffi::CString;
+        use ::alloc::ffi::CString;
         let h = HCtl::open(
-            &CString::new(format!("hw:{}", a.get_index())).unwrap(),
+            &CString::new(::alloc::format!("hw:{}", a.get_index())).unwrap(),
             false,
         )
         .unwrap();
@@ -204,9 +210,9 @@ fn print_jacks() {
                 continue;
             }
             if name.ends_with(" Phantom Jack") {
-                println!("{} is always present", &name[..name.len() - 13])
+                std::println!("{} is always present", &name[..name.len() - 13])
             } else {
-                println!(
+                std::println!(
                     "{} is {}",
                     &name[..name.len() - 5],
                     if b.read().unwrap().get_boolean(0).unwrap() {

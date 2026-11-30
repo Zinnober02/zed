@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "alsa"
-version = "0.10.0"
+version = "0.11.0"
 authors = ["David Henningsson <coding@diwic.se>"]
 build = false
 include = [
@@ -47,12 +47,16 @@ repository = "diwic/alsa-rs"
 [badges.is-it-maintained-open-issues]
 repository = "diwic/alsa-rs"
 
+[features]
+default = ["std"]
+std = []
+
 [lib]
 name = "alsa"
 path = "src/lib.rs"
 
 [dependencies.alsa-sys]
-version = "0.3.1"
+version = "0.4.0"
 
 [dependencies.bitflags]
 version = "2.4.0"
@@ -61,7 +65,10 @@ version = "2.4.0"
 version = "1.0"
 
 [dependencies.libc]
-version = "0.2"
+version = "0.2.178"
 
 [dev-dependencies.anyhow]
 version = "1.0"
+
+[lints.rust]
+missing-debug-implementations = "warn"

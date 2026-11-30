@@ -30,6 +30,7 @@
     clippy::needless_lifetimes, // explicity when useful
     clippy::needless_borrow, // dereferencing one field from a raw pointer
     clippy::bool_to_int_with_if, // clearer than usize::from()
+    mismatched_lifetime_syntaxes, // the API predates the lint; changing it would break callers
     // more lints are disabled inside ancillary.rs and credentials.rs
 )]
 

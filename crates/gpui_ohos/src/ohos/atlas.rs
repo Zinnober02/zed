@@ -364,14 +364,14 @@ impl OhosAtlas {
 impl PlatformAtlas for OhosAtlas {
     fn get_or_insert_with<'a>(
         &self,
-        key: &AtlasKey,
+        key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(crate::Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
         // 每个字形、每张图片绘制前都过一次这里，次数与图元数同量级。只计命中侧：
         // 未命中侧的钱在栅格化上，那边已经有 ras 单独计时了。
         let started = std::time::Instant::now();
         let mut state = self.state.borrow_mut();
-        if let Some(tile) = state.tiles_by_key.get(key) {
+        if let Some(tile) = state.tiles_by_key.get(&key) {
             let tile = *tile;
             let frame = state.frame;
             state.used.insert(key.clone(), frame);
@@ -394,7 +394,7 @@ impl PlatformAtlas for OhosAtlas {
         // Only a picture can arrive longer than the largest an atlas may become; a glyph is
         // rasterised at the size it will be drawn. The atlas grows first, and shrinking
         // catches only what no atlas may hold.
-        let scaled = match key {
+        let scaled = match &key {
             AtlasKey::Image(_) if exceeds_limit(glyph_size, limit) => {
                 scale_bgra_down(glyph_size, &bytes, limit)
             }

@@ -61,4 +61,10 @@ impl PlatformDisplay for OhosDisplay {
     fn visible_bounds(&self) -> Bounds<Pixels> {
         self.bounds
     }
+
+    /// The panel refreshes at 120 Hz; the backend takes every frame the host offers,
+    /// so reporting it here lets gpui reason about animation step size.
+    fn refresh_interval(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_nanos(8_333_333))
+    }
 }

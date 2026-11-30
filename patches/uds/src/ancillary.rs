@@ -3,7 +3,8 @@
     clippy::useless_conversion, // not useless on all platforms
     clippy::match_overlapping_arm, // cumbersome to avoid when using inclusive ranges
     clippy::borrow_deref_ref, // avoid infinite loop in Borrow impl
-    dead_code // TODO
+    dead_code, // TODO
+    deprecated // ControlLen::max_value() predates the MAX constant
 )]
 
 use std::alloc::{self, Layout};
@@ -43,6 +44,7 @@ use crate::helpers::*;
 // Type of cmsghdr.cmsg_len, which varies between OSes and C libraries
 // (can't get away with using ` as _` because we use the max value in some places.)
 // cfg based on libc 0.2.82 source code.
+// OHOS is not in that revision but defines cmsg_len as socklen_t, like musl.
 #[cfg(any(
     all(
         target_os = "linux",
@@ -366,7 +368,7 @@ impl<'a> FdSlice<'a> {
     }
 
     /// Returns an iterator over the elements of this [`FdSlice`]
-    pub fn iter(&self) -> FdSliceIterator<'_> {
+    pub fn iter(&self) -> FdSliceIterator {
         (&self).into_iter()
     }
 }

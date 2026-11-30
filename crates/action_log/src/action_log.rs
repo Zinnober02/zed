@@ -1,6 +1,5 @@
 use anyhow::{Context as _, Result};
 use buffer_diff::BufferDiff;
-use clock;
 use collections::{BTreeMap, HashMap};
 use fs::MTime;
 use futures::{FutureExt, StreamExt, channel::mpsc};
@@ -160,13 +159,9 @@ impl ActionLog {
                 let language = buffer.read(cx).language().cloned();
                 let language_registry = buffer.read(cx).language_registry();
                 let diff = cx.new(|cx| {
-                    BufferDiff::new(
-                        &text_snapshot,
-                        language,
-                        language_registry,
-                        buffer_diff::DiffBaseKind::Custom,
-                        cx,
-                    )
+                    let mut diff = BufferDiff::new(&text_snapshot, language, language_registry, cx);
+                    diff.set_operations(Arc::new(buffer_diff::RestoreDiffOperations));
+                    diff
                 });
                 let (diff_update_tx, diff_update_rx) = mpsc::unbounded();
                 let diff_base;
@@ -1004,9 +999,7 @@ impl ActionLog {
                     }
                 }
 
-                if !valid_edits.is_empty() {
-                    buffer.edit(valid_edits, None, cx);
-                }
+                buffer.edit(valid_edits, None, cx);
             });
 
             if !self.tracked_buffers.contains_key(&buffer) {
@@ -1288,11 +1281,6 @@ impl TrackedBuffer {
     #[cfg(any(test, feature = "test-support"))]
     pub fn diff(&self) -> &Entity<BufferDiff> {
         &self.diff
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn diff_base_len(&self) -> usize {
-        self.diff_base.len()
     }
 
     fn has_edits(&self, cx: &App) -> bool {

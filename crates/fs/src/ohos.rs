@@ -35,8 +35,9 @@ use rope::Rope;
 use text::LineEnding;
 
 use crate::{
-    CopyOptions, CreateOptions, FileHandle, Fs, JobEventReceiver, MTime, Metadata, PathEvent,
-    RemoveOptions, RenameOptions, TrashId, TrashRestoreError, Watcher,
+    CopyOptions, CreateOptions, FileHandle, FileLock, FileLockKind, Fs, JobEventReceiver, MTime,
+    Metadata, PathEvent, ReadSeek, RemoveOptions, RenameOptions, TrashId, TrashRestoreError,
+    Watcher,
 };
 
 const DIR_PREFIX: &str = "dir:";
@@ -309,7 +310,7 @@ impl Fs for OhosFs {
         }
     }
 
-    async fn open_sync(&self, path: &Path) -> Result<Box<dyn io::Read + Send + Sync>> {
+    async fn open_sync(&self, path: &Path) -> Result<Box<dyn ReadSeek + Send + Sync>> {
         if self.is_picked(path) {
             let bytes = self.read_picked(path).await?;
             Ok(Box::new(io::Cursor::new(bytes)))
@@ -400,8 +401,38 @@ impl Fs for OhosFs {
         self.inner.metadata(path).await
     }
 
+    async fn is_symlink(&self, path: &Path) -> Result<bool> {
+        if self.is_picked(path) || directory_uri(path).is_some() || is_tagged_file(path) {
+            return Ok(false);
+        }
+        self.inner.is_symlink(path).await
+    }
+
     async fn read_link(&self, path: &Path) -> Result<PathBuf> {
         self.inner.read_link(path).await
+    }
+
+    async fn lock_file(&self, path: &Path, kind: FileLockKind) -> Result<FileLock> {
+        self.inner.lock_file(path, kind).await
+    }
+
+    async fn try_lock_file(&self, path: &Path, kind: FileLockKind) -> Result<Option<FileLock>> {
+        self.inner.try_lock_file(path, kind).await
+    }
+
+    fn path_exists(&self, path: &Path) -> bool {
+        if self.is_picked(path) || directory_uri(path).is_some() || is_tagged_file(path) {
+            return true;
+        }
+        self.inner.path_exists(path)
+    }
+
+    fn is_path_case_sensitive(&self, path: &Path) -> bool {
+        self.inner.is_path_case_sensitive(path)
+    }
+
+    fn requires_poll_watcher(&self, path: &Path) -> bool {
+        self.inner.requires_poll_watcher(path)
     }
 
     async fn read_dir(
@@ -535,6 +566,17 @@ impl Fs for OhosFs {
 
     async fn git_config(&self, abs_work_directory: &Path, args: Vec<String>) -> Result<String> {
         self.inner.git_config(abs_work_directory, args).await
+    }
+
+    async fn git_command(
+        &self,
+        git_binary_path: &Path,
+        abs_work_directory: &Path,
+        args: Vec<String>,
+    ) -> Result<String> {
+        self.inner
+            .git_command(git_binary_path, abs_work_directory, args)
+            .await
     }
 
     fn is_fake(&self) -> bool {

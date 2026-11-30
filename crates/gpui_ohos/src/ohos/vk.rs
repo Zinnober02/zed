@@ -1718,6 +1718,10 @@ const COLOR_COMPONENT_RGBA: u32 = 0xF;
 const VERTEX_INPUT_RATE_VERTEX: u32 = 0;
 const FORMAT_R32G32_SFLOAT: u32 = 103;
 const FORMAT_R32G32B32A32_SFLOAT: u32 = 109;
+const FORMAT_R32_UINT: u32 = 98;
+const FORMAT_R32_SINT: u32 = 99;
+const BUFFER_USAGE_STORAGE_BUFFER: u32 = 0x0020;
+const DESCRIPTOR_TYPE_STORAGE_BUFFER: u32 = 7;
 const LAYOUT_SHADER_READ_ONLY_OPTIMAL: u32 = 5;
 const ACCESS_SHADER_READ: u32 = 0x20;
 const PIPELINE_STAGE_FRAGMENT_SHADER: u32 = 0x80;
@@ -1811,6 +1815,13 @@ struct VkDescriptorImageInfo {
     sampler: u64,
     image_view: u64,
     image_layout: u32,
+}
+
+#[repr(C)]
+struct VkDescriptorBufferInfo {
+    buffer: u64,
+    offset: u64,
+    range: u64,
 }
 
 #[repr(C)]
@@ -2115,37 +2126,66 @@ pub struct DrawBatch {
     pub scissor: (i32, i32, u32, u32),
 }
 
-/// Path triangle vertex: NDC position, GPUI curve-encoding st coordinate and the
-/// path colour.
+/// One corner of a path tile: NDC position, the tile's own fields and the span of
+/// its curve list.
+///
+/// A tile is a rectangle, so six of these make it; the curves themselves live in a
+/// storage buffer, because a tile can list many and the fragment shader indexes
+/// them per pixel.
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub struct PathVertex {
     pub x: f32,
     pub y: f32,
-    pub st_x: f32,
-    pub st_y: f32,
-    /// Screen-space gradient of st, constant per triangle.
-    pub st_dx_x: f32,
-    pub st_dx_y: f32,
-    pub st_dy_x: f32,
-    pub st_dy_y: f32,
+    /// Bounding box of the tile's listed curves, in device pixels.
+    pub curve_box: [f32; 4],
     pub r: f32,
     pub g: f32,
     pub b: f32,
     pub a: f32,
+    /// Corner the backdrop's winding was measured from.
+    pub reference: [f32; 2],
+    pub curve_start: u32,
+    pub curve_count: u32,
+    pub backdrop: i32,
+    pub even_odd: u32,
 }
 
-/// Path pipeline: like QuadPipeline, no descriptors.
+/// One monotone quadratic piece of a path, as the fragment shader reads it.
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub struct PathCurveVertex {
+    pub p0: [f32; 2],
+    pub p1: [f32; 2],
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub sign: f32,
+    pub pad: u32,
+}
+
+/// Path pipeline: tile quads in a vertex buffer, curve lists in a storage buffer.
 struct PathPipeline {
     /// Held so the pipeline's layout outlives it.
     #[allow(dead_code)]
     pipeline_layout: u64,
     pipeline: u64,
+    /// The curve buffer's binding. Held so the set stays alive; the frame writes
+    /// through `curve_mapped` instead of rebinding it.
+    #[allow(dead_code)]
+    descriptor_set: u64,
     vertex_buffer: u64,
     #[allow(dead_code)]
     vertex_memory: u64,
     vertex_mapped: *mut u8,
     vertex_size: u64,
+    /// One slice per frame in flight, so a frame still on the GPU keeps the curves
+    /// it was recorded with.
+    #[allow(dead_code)]
+    curve_buffer: u64,
+    #[allow(dead_code)]
+    curve_memory: u64,
+    curve_mapped: *mut u8,
+    curve_size: u64,
 }
 
 /// Rounded-rectangle pipeline: no descriptors, only a vertex buffer.
@@ -2890,6 +2930,18 @@ impl VkRenderer {
         stride: u32,
         attributes: &[VkVertexInputAttributeDescription],
     ) -> anyhow::Result<(u64, u64)> {
+        self.create_vertex_pipeline_with_layout(name, spirv, stride, attributes, &[])
+    }
+
+    /// The same, for a shader that reads from a descriptor set.
+    fn create_vertex_pipeline_with_layout(
+        &self,
+        name: &str,
+        spirv: &[u32],
+        stride: u32,
+        attributes: &[VkVertexInputAttributeDescription],
+        set_layouts: &[u64],
+    ) -> anyhow::Result<(u64, u64)> {
         let create_layout: PFN_vkCreatePipelineLayout =
             dev_fn!(self, "vkCreatePipelineLayout", PFN_vkCreatePipelineLayout);
         let create_shader: PFN_vkCreateShaderModule =
@@ -2904,8 +2956,8 @@ impl VkRenderer {
             s_type: ST_PIPELINE_LAYOUT_CREATE_INFO,
             p_next: std::ptr::null(),
             flags: 0,
-            set_layout_count: 0,
-            p_set_layouts: std::ptr::null(),
+            set_layout_count: set_layouts.len() as u32,
+            p_set_layouts: set_layouts.as_ptr(),
             push_constant_range_count: 0,
             p_push_constant_ranges: std::ptr::null(),
         };
@@ -3119,12 +3171,17 @@ impl VkRenderer {
     }
 
     fn create_path_pipeline(&mut self) -> anyhow::Result<()> {
+        // 着色器每个像素从曲线缓冲里取曲线，所以曲线列表走存储缓冲；顶点里只放
+        // 这个 tile 自己的字段与它的曲线区间。
         let attributes = [
             (0u32, FORMAT_R32G32_SFLOAT, 0u32),
-            (1, FORMAT_R32G32_SFLOAT, 8),
-            (2, FORMAT_R32G32_SFLOAT, 16),
-            (3, FORMAT_R32G32_SFLOAT, 24),
-            (4, FORMAT_R32G32B32A32_SFLOAT, 32),
+            (1, FORMAT_R32G32B32A32_SFLOAT, 8),
+            (2, FORMAT_R32G32B32A32_SFLOAT, 24),
+            (3, FORMAT_R32G32_SFLOAT, 40),
+            (4, FORMAT_R32_UINT, 48),
+            (5, FORMAT_R32_UINT, 52),
+            (6, FORMAT_R32_SINT, 56),
+            (7, FORMAT_R32_UINT, 60),
         ]
         .map(
             |(location, format, offset)| VkVertexInputAttributeDescription {
@@ -3134,11 +3191,106 @@ impl VkRenderer {
                 offset,
             },
         );
-        let (pipeline_layout, pipeline) = self.create_vertex_pipeline(
+
+        let create_set_layout: PFN_vkCreateDescriptorSetLayout = dev_fn!(
+            self,
+            "vkCreateDescriptorSetLayout",
+            PFN_vkCreateDescriptorSetLayout
+        );
+        let create_pool: PFN_vkCreateDescriptorPool =
+            dev_fn!(self, "vkCreateDescriptorPool", PFN_vkCreateDescriptorPool);
+        let alloc_sets: PFN_vkAllocateDescriptorSets = dev_fn!(
+            self,
+            "vkAllocateDescriptorSets",
+            PFN_vkAllocateDescriptorSets
+        );
+        let update_sets: PFN_vkUpdateDescriptorSets =
+            dev_fn!(self, "vkUpdateDescriptorSets", PFN_vkUpdateDescriptorSets);
+
+        let binding = VkDescriptorSetLayoutBinding {
+            binding: 0,
+            descriptor_type: DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            descriptor_count: 1,
+            stage_flags: SHADER_STAGE_FRAGMENT,
+            p_immutable_samplers: std::ptr::null(),
+        };
+        let dslci = VkDescriptorSetLayoutCreateInfo {
+            s_type: ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            p_next: std::ptr::null(),
+            flags: 0,
+            binding_count: 1,
+            p_bindings: &binding,
+        };
+        let mut descriptor_set_layout: u64 = 0;
+        if unsafe {
+            create_set_layout(
+                self.device,
+                &dslci,
+                std::ptr::null(),
+                &mut descriptor_set_layout,
+            )
+        } != VK_SUCCESS
+        {
+            anyhow::bail!("vkCreateDescriptorSetLayout (path) failed");
+        }
+        let pool_size = VkDescriptorPoolSize {
+            ty: DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            descriptor_count: 1,
+        };
+        let dpci = VkDescriptorPoolCreateInfo {
+            s_type: ST_DESCRIPTOR_POOL_CREATE_INFO,
+            p_next: std::ptr::null(),
+            flags: 0,
+            max_sets: 1,
+            pool_size_count: 1,
+            p_pool_sizes: &pool_size,
+        };
+        let mut descriptor_pool: u64 = 0;
+        if unsafe { create_pool(self.device, &dpci, std::ptr::null(), &mut descriptor_pool) }
+            != VK_SUCCESS
+        {
+            anyhow::bail!("vkCreateDescriptorPool (path) failed");
+        }
+        let dsai = VkDescriptorSetAllocateInfo {
+            s_type: ST_DESCRIPTOR_SET_ALLOCATE_INFO,
+            p_next: std::ptr::null(),
+            descriptor_pool,
+            descriptor_set_count: 1,
+            p_set_layouts: &descriptor_set_layout,
+        };
+        let mut descriptor_set: u64 = 0;
+        if unsafe { alloc_sets(self.device, &dsai, &mut descriptor_set) } != VK_SUCCESS {
+            anyhow::bail!("vkAllocateDescriptorSets (path) failed");
+        }
+
+        let curve_size: u64 = 2 * 1024 * 1024;
+        let (curve_buffer, curve_memory, curve_mapped) =
+            self.create_host_buffer(curve_size, BUFFER_USAGE_STORAGE_BUFFER)?;
+        let buffer_info = VkDescriptorBufferInfo {
+            buffer: curve_buffer,
+            offset: 0,
+            range: VK_WHOLE_SIZE,
+        };
+        let write = VkWriteDescriptorSet {
+            s_type: ST_WRITE_DESCRIPTOR_SET,
+            p_next: std::ptr::null(),
+            dst_set: descriptor_set,
+            dst_binding: 0,
+            dst_array_element: 0,
+            descriptor_count: 1,
+            descriptor_type: DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            p_image_info: std::ptr::null(),
+            p_buffer_info: &buffer_info as *const VkDescriptorBufferInfo as *const c_void,
+            p_texel_buffer_view: std::ptr::null(),
+        };
+        unsafe { update_sets(self.device, 1, &write, 0, std::ptr::null()) };
+
+        let (pipeline_layout, pipeline) = self.create_vertex_pipeline_with_layout(
             "path",
             &load_path_spirv(),
             std::mem::size_of::<PathVertex>() as u32,
             &attributes,
+            &[descriptor_set_layout],
         )?;
         let vertex_size: u64 = 4 * 1024 * 1024;
         let (vertex_buffer, vertex_memory, vertex_mapped) =
@@ -3146,10 +3298,15 @@ impl VkRenderer {
         self.paths = Some(PathPipeline {
             pipeline_layout,
             pipeline,
+            descriptor_set,
             vertex_buffer,
             vertex_memory,
             vertex_mapped,
             vertex_size,
+            curve_buffer,
+            curve_memory,
+            curve_mapped,
+            curve_size,
         });
         Ok(())
     }
@@ -3217,6 +3374,7 @@ impl VkRenderer {
         color: [f32; 4],
         quads: &[QuadVertex],
         paths: &[PathVertex],
+        path_curves: &[PathCurveVertex],
         vertices: &[GlyphVertex],
         sprites: &[GlyphVertex],
         batches: &[DrawBatch],
@@ -3292,6 +3450,25 @@ impl VkRenderer {
             ));
             paths = &paths[..path_max];
         }
+        // A tile whose curves were cut off would draw as if they were not there, so
+        // drop it along with everything after it: painter order still holds.
+        let curve_stride =
+            self.paths.as_ref().expect("path pipeline").curve_size / FRAMES_IN_FLIGHT as u64;
+        let curve_max = curve_stride as usize / std::mem::size_of::<PathCurveVertex>();
+        let mut path_curves = path_curves;
+        if path_curves.len() > curve_max {
+            super::vk::log(&format!(
+                "[gpui_ohos] path curve overflow: {} curves, buffer holds {curve_max}",
+                path_curves.len()
+            ));
+            path_curves = &path_curves[..curve_max];
+            let allowed = path_curves.len() as u32;
+            let keep = paths
+                .iter()
+                .take_while(|vertex| vertex.curve_start + vertex.curve_count <= allowed)
+                .count();
+            paths = &paths[..keep];
+        }
         if vertices.len() > text_max {
             super::vk::log(&format!(
                 "[gpui_ohos] glyph overflow: {} vertices, buffer holds {text_max}",
@@ -3366,6 +3543,20 @@ impl VkRenderer {
                     let dst = (path_pipeline.vertex_mapped as *mut u8)
                         .add(frame as usize * stride as usize);
                     std::ptr::copy_nonoverlapping(paths.as_ptr() as *const u8, dst, path_bytes);
+                }
+            }
+            let curve_bytes = std::mem::size_of_val(path_curves);
+            let curve_stride = path_pipeline.curve_size / FRAMES_IN_FLIGHT as u64;
+
+            if !path_curves.is_empty() {
+                unsafe {
+                    let dst = (path_pipeline.curve_mapped as *mut u8)
+                        .add(frame as usize * curve_stride as usize);
+                    std::ptr::copy_nonoverlapping(
+                        path_curves.as_ptr() as *const u8,
+                        dst,
+                        curve_bytes,
+                    );
                 }
             }
         }

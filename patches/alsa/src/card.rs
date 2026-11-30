@@ -1,14 +1,16 @@
 //! Sound card enumeration
 use super::error::*;
 use crate::alsa;
+use ::alloc::string::String;
+use core::ffi::CStr;
 use libc::{c_char, c_int};
-use std::ffi::CStr;
 
 /// An ALSA sound card, uniquely identified by its index.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Card(c_int);
 
 /// Iterate over existing sound cards.
+#[derive(Debug)]
 pub struct Iter(c_int);
 
 impl Iter {
@@ -37,11 +39,11 @@ impl Card {
         acheck!(snd_card_get_index(s.as_ptr())).map(Card)
     }
     pub fn get_name(&self) -> Result<String> {
-        let mut c: *mut c_char = ::std::ptr::null_mut();
+        let mut c: *mut c_char = ::core::ptr::null_mut();
         acheck!(snd_card_get_name(self.0, &mut c)).and_then(|_| from_alloc("snd_card_get_name", c))
     }
     pub fn get_longname(&self) -> Result<String> {
-        let mut c: *mut c_char = ::std::ptr::null_mut();
+        let mut c: *mut c_char = ::core::ptr::null_mut();
         acheck!(snd_card_get_longname(self.0, &mut c))
             .and_then(|_| from_alloc("snd_card_get_longname", c))
     }
@@ -53,8 +55,9 @@ impl Card {
 
 #[test]
 fn print_cards() {
+    extern crate std;
     for a in Iter::new().map(|a| a.unwrap()) {
-        println!(
+        std::println!(
             "Card #{}: {} ({})",
             a.get_index(),
             a.get_name().unwrap(),

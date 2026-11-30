@@ -1,11 +1,13 @@
 use super::error::*;
 use crate::alsa;
-use std::{fmt, mem, slice};
+use ::alloc::vec;
+use ::alloc::vec::Vec;
+use core::{fmt, mem, slice};
 
 alsa_enum!(
     /// [SND_CHMAP_TYPE_xxx](http://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html) constants
-    ChmapType, ALL_CHMAP_TYPES[4],
-
+    ChmapType,
+    ALL_CHMAP_TYPES[4],
     None = SND_CHMAP_TYPE_NONE,
     Fixed = SND_CHMAP_TYPE_FIXED,
     Var = SND_CHMAP_TYPE_VAR,
@@ -14,8 +16,8 @@ alsa_enum!(
 
 alsa_enum!(
     /// [SND_CHMAP_xxx](http://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html) constants
-    ChmapPosition, ALL_CHMAP_POSITIONS[37],
-
+    ChmapPosition,
+    ALL_CHMAP_POSITIONS[37],
     Unknown = SND_CHMAP_UNKNOWN,
     NA = SND_CHMAP_NA,
     Mono = SND_CHMAP_MONO,
@@ -64,6 +66,7 @@ impl fmt::Display for ChmapPosition {
 }
 
 /// [snd_pcm_chmap_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html) wrapper
+#[derive(Debug)]
 pub struct Chmap(*mut alsa::snd_pcm_chmap_t, bool);
 
 impl Drop for Chmap {
@@ -138,6 +141,7 @@ pub fn chmap_handle(a: &Chmap) -> *mut alsa::snd_pcm_chmap_t {
 }
 
 /// Iterator over available channel maps - see [snd_pcm_chmap_query_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html)
+#[derive(Debug)]
 pub struct ChmapsQuery(*mut *mut alsa::snd_pcm_chmap_query_t, isize);
 
 impl Drop for ChmapsQuery {
@@ -170,19 +174,30 @@ impl Iterator for ChmapsQuery {
 
 #[test]
 fn chmap_for_first_pcm() {
+    extern crate std;
     use super::*;
     use crate::device_name::HintIter;
-    use std::ffi::CString;
+    use ::alloc::ffi::CString;
+
+    use crate::Output;
+
+    let output = Output::local_error_handler().unwrap();
+
     let i = HintIter::new(None, &*CString::new("pcm").unwrap()).unwrap();
     for p in i.map(|n| n.name.unwrap()) {
-        println!("Chmaps for {:?}:", p);
+        std::println!("Chmaps for {:?}:", p);
         match PCM::open(&CString::new(p).unwrap(), Direction::Playback, false) {
             Ok(a) => {
                 for c in a.query_chmaps() {
-                    println!("  {:?}, {}", c.0, c.1);
+                    std::println!("  {:?}, {}", c.0, c.1);
                 }
             }
-            Err(a) => println!("  {}", a), // It's okay to have entries in the name hint array that can't be opened
+            Err(a) => std::println!("  {}", a), // It's okay to have entries in the name hint array that can't be opened
         }
     }
+
+    output.borrow_mut().buffer_string(|buf| {
+        let str = CString::new(buf).unwrap();
+        std::println!("Errors:\n{}", str.to_str().unwrap());
+    });
 }

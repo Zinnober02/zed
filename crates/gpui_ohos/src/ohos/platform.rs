@@ -1659,6 +1659,28 @@ impl Platform for OhosPlatform {
         *self.on_system_wake.borrow_mut() = Some(callback);
     }
 
+    /// The host reports no sleep notification, so this never fires.
+    fn on_system_sleep(&self, _callback: Box<dyn FnMut()>) {}
+
+    /// OHOS reports one display, whose bounds come from the surface size, so there is
+    /// nothing to notify about.
+    fn on_displays_changed(&self, _callback: Box<dyn FnMut()>) {}
+
+    fn platform_info(&self) -> crate::PlatformInfo {
+        crate::PlatformInfo {
+            os: crate::OperatingSystem::Linux,
+            target: crate::PlatformTarget::Native,
+        }
+    }
+
+    /// The ability owns the screen, and gpui keeps repainting only while it is
+    /// visible, so there is nothing to inhibit.
+    fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<crate::ActivityGuard>> {
+        Task::ready(Err(anyhow::anyhow!(
+            "Idle sleep prevention for {reason:?} is not supported on OHOS"
+        )))
+    }
+
     fn set_menus(&self, menus: Vec<Menu>, _keymap: &Keymap) {
         // OHOS has no system menu bar for application windows; the menus are kept so
         // the application can render its own (see get_menus).

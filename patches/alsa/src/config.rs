@@ -6,7 +6,7 @@
 use super::Output;
 use super::error::*;
 use crate::alsa;
-use std::ptr;
+use core::ptr;
 
 pub fn update() -> Result<bool> {
     acheck!(snd_config_update()).map(|x| x != 0)
@@ -17,6 +17,7 @@ pub fn update_free_global() -> Result<()> {
 }
 
 /// [snd_config_t](https://alsa-project.org/alsa-doc/alsa-lib/group___config.html) wrapper
+#[derive(Debug)]
 pub struct Config(*mut alsa::snd_config_t);
 
 impl Drop for Config {
@@ -38,8 +39,9 @@ impl Config {
 
 #[test]
 fn config_save() {
+    extern crate std;
     let c = update_ref().unwrap();
     let mut outp = Output::buffer_open().unwrap();
     c.save(&mut outp).unwrap();
-    println!("== Config save ==\n{}", outp);
+    std::println!("== Config save ==\n{}", outp);
 }

@@ -28,7 +28,7 @@
 //! // Make a sine wave
 //! let mut buf = [0i16; 1024];
 //! for (i, a) in buf.iter_mut().enumerate() {
-//!     *a = ((i as f32 * 2.0 * ::std::f32::consts::PI / 128.0).sin() * 8192.0) as i16
+//!     *a = ((i as f32 * 2.0 * ::core::f32::consts::PI / 128.0).sin() * 8192.0) as i16
 //! }
 //!
 //! // Play it back for 2 seconds.
@@ -45,13 +45,15 @@
 use super::error::*;
 use super::{Direction, Output, ValueOr, chmap, poll};
 use crate::alsa;
+use ::alloc::ffi::CString;
+use ::alloc::format;
+use core::convert::Infallible;
+use core::ffi::CStr;
+use core::marker::PhantomData;
+use core::mem::size_of;
+use core::str::FromStr;
+use core::{cell, fmt, ptr};
 use libc::{c_int, c_short, c_uint, c_void, pollfd, ssize_t, timespec};
-use std::convert::Infallible;
-use std::ffi::{CStr, CString};
-use std::marker::PhantomData;
-use std::mem::size_of;
-use std::str::FromStr;
-use std::{cell, fmt, io, ptr};
 
 pub use super::chmap::{Chmap, ChmapPosition, ChmapType, ChmapsQuery};
 
@@ -59,6 +61,7 @@ pub use super::chmap::{Chmap, ChmapPosition, ChmapType, ChmapsQuery};
 pub type Frames = alsa::snd_pcm_sframes_t;
 
 /// [snd_pcm_info_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html) wrapper - PCM generic info container
+#[derive(Debug)]
 pub struct Info(pub(crate) *mut alsa::snd_pcm_info_t);
 
 impl Info {
@@ -134,6 +137,7 @@ impl Drop for Info {
 }
 
 /// [snd_pcm_t](http://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html) wrapper - start here for audio playback and recording
+#[derive(Debug)]
 pub struct PCM(*mut alsa::snd_pcm_t, cell::Cell<bool>);
 
 unsafe impl Send for PCM {}
@@ -433,6 +437,7 @@ impl poll::Descriptors for PCM {
 /// Also implements `std::io::Read` and `std::io::Write`.
 ///
 /// Note: Only one IO object is allowed in scope at a time (for mmap safety).
+#[derive(Debug)]
 pub struct IO<'a, S: Copy>(&'a PCM, PhantomData<S>);
 
 impl<'a, S: Copy> Drop for IO<'a, S> {
@@ -549,7 +554,7 @@ impl<'a, S: Copy> IO<'a, S> {
 
         let buf = unsafe {
             let p = ((*areas).addr as *mut S).add(self.from_frames(offs));
-            ::std::slice::from_raw_parts_mut(p, self.from_frames(f))
+            ::core::slice::from_raw_parts_mut(p, self.from_frames(f))
         };
         let fres = func(buf);
         debug_assert!(fres <= f as usize);
@@ -562,37 +567,39 @@ impl<'a, S: Copy> IO<'a, S> {
     }
 }
 
-impl<'a, S: Copy> io::Read for IO<'a, S> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+#[cfg(feature = "std")]
+impl<'a, S: Copy> std::io::Read for IO<'a, S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let size = self.0.bytes_to_frames(buf.len() as isize) as alsa::snd_pcm_uframes_t; // TODO: Do we need to check for overflow here?
         let r = unsafe { alsa::snd_pcm_readi((self.0).0, buf.as_mut_ptr() as *mut c_void, size) };
         if r < 0 {
-            Err(io::Error::from_raw_os_error(r as i32))
+            Err(std::io::Error::from_raw_os_error(-r as i32))
         } else {
             Ok(self.0.frames_to_bytes(r) as usize)
         }
     }
 }
 
-impl<'a, S: Copy> io::Write for IO<'a, S> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+#[cfg(feature = "std")]
+impl<'a, S: Copy> std::io::Write for IO<'a, S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let size = self.0.bytes_to_frames(buf.len() as isize) as alsa::snd_pcm_uframes_t; // TODO: Do we need to check for overflow here?
         let r = unsafe { alsa::snd_pcm_writei((self.0).0, buf.as_ptr() as *const c_void, size) };
         if r < 0 {
-            Err(io::Error::from_raw_os_error(r as i32))
+            Err(std::io::Error::from_raw_os_error(r as i32))
         } else {
             Ok(self.0.frames_to_bytes(r) as usize)
         }
     }
-    fn flush(&mut self) -> io::Result<()> {
+    fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
 }
 
 alsa_enum!(
     /// [SND_PCM_STATE_xxx](http://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html) constants
-    State, ALL_STATES[9],
-
+    State,
+    ALL_STATES[9],
     Open = SND_PCM_STATE_OPEN,
     Setup = SND_PCM_STATE_SETUP,
     Prepared = SND_PCM_STATE_PREPARED,
@@ -726,7 +733,7 @@ impl fmt::Display for Format {
 impl FromStr for Format {
     type Err = Infallible;
 
-    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+    fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
         use Format::*;
         Ok(match s.to_ascii_uppercase().as_str() {
             "S8" => S8,
@@ -989,8 +996,8 @@ impl IoFormat for f64 {
 
 alsa_enum!(
     /// [SND_PCM_ACCESS_xxx](http://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html) constants
-    Access, ALL_ACCESSES[5],
-
+    Access,
+    ALL_ACCESSES[5],
     MMapInterleaved = SND_PCM_ACCESS_MMAP_INTERLEAVED,
     MMapNonInterleaved = SND_PCM_ACCESS_MMAP_NONINTERLEAVED,
     MMapComplex = SND_PCM_ACCESS_MMAP_COMPLEX,
@@ -1000,8 +1007,8 @@ alsa_enum!(
 
 alsa_enum!(
     /// [SND_PCM_TSTAMP_TYPE_xxx](http://www.alsa-project.org/alsa-doc/alsa-lib/group___p_c_m.html) constants
-    TstampType, ALL_TSTAMP_TYPES[3],
-
+    TstampType,
+    ALL_TSTAMP_TYPES[3],
     Gettimeofday = SND_PCM_TSTAMP_TYPE_GETTIMEOFDAY,
     Monotonic = SND_PCM_TSTAMP_TYPE_MONOTONIC,
     MonotonicRaw = SND_PCM_TSTAMP_TYPE_MONOTONIC_RAW,
@@ -1228,6 +1235,85 @@ impl<'a> HwParams<'a> {
         .map(|_| r as u32)
     }
 
+    pub fn set_period_size_min(&self, v: Frames, dir: ValueOr) -> Result<Frames> {
+        let mut d = dir as c_int;
+        let mut r = v as alsa::snd_pcm_uframes_t;
+        acheck!(snd_pcm_hw_params_set_period_size_min(
+            (self.1).0,
+            self.0,
+            &mut r,
+            &mut d
+        ))
+        .map(|_| r as Frames)
+    }
+
+    pub fn set_period_size_max(&self, v: Frames, dir: ValueOr) -> Result<Frames> {
+        let mut d = dir as c_int;
+        let mut r = v as alsa::snd_pcm_uframes_t;
+        acheck!(snd_pcm_hw_params_set_period_size_max(
+            (self.1).0,
+            self.0,
+            &mut r,
+            &mut d
+        ))
+        .map(|_| r as Frames)
+    }
+
+    pub fn set_period_time(&self, v: u32, dir: ValueOr) -> Result<()> {
+        acheck!(snd_pcm_hw_params_set_period_time(
+            (self.1).0,
+            self.0,
+            v as c_uint,
+            dir as c_int
+        ))
+        .map(|_| ())
+    }
+
+    pub fn set_period_time_min(&self, v: u32, dir: ValueOr) -> Result<u32> {
+        let mut d = dir as c_int;
+        let mut r = v as c_uint;
+        acheck!(snd_pcm_hw_params_set_period_time_min(
+            (self.1).0,
+            self.0,
+            &mut r,
+            &mut d
+        ))
+        .map(|_| r as u32)
+    }
+
+    pub fn set_period_time_max(&self, v: u32, dir: ValueOr) -> Result<u32> {
+        let mut d = dir as c_int;
+        let mut r = v as c_uint;
+        acheck!(snd_pcm_hw_params_set_period_time_max(
+            (self.1).0,
+            self.0,
+            &mut r,
+            &mut d
+        ))
+        .map(|_| r as u32)
+    }
+
+    pub fn get_period_time(&self) -> Result<u32> {
+        let (mut v, mut d) = (0, 0);
+        acheck!(snd_pcm_hw_params_get_period_time(self.0, &mut v, &mut d)).map(|_| v as u32)
+    }
+
+    pub fn get_period_time_min(&self) -> Result<u32> {
+        let (mut v, mut d) = (0, 0);
+        acheck!(snd_pcm_hw_params_get_period_time_min(
+            self.0, &mut v, &mut d
+        ))
+        .map(|_| v as u32)
+    }
+
+    pub fn get_period_time_max(&self) -> Result<u32> {
+        let (mut v, mut d) = (0, 0);
+        acheck!(snd_pcm_hw_params_get_period_time_max(
+            self.0, &mut v, &mut d
+        ))
+        .map(|_| v as u32)
+    }
+
     pub fn get_period_size(&self) -> Result<Frames> {
         let (mut v, mut d) = (0, 0);
         acheck!(snd_pcm_hw_params_get_period_size(self.0, &mut v, &mut d)).map(|_| v as Frames)
@@ -1249,6 +1335,18 @@ impl<'a> HwParams<'a> {
         .map(|_| v as Frames)
     }
 
+    pub fn set_periods_near(&self, v: u32, dir: ValueOr) -> Result<u32> {
+        let mut d = dir as c_int;
+        let mut r = v as c_uint;
+        acheck!(snd_pcm_hw_params_set_periods_near(
+            (self.1).0,
+            self.0,
+            &mut r,
+            &mut d
+        ))
+        .map(|_| r as u32)
+    }
+
     pub fn set_periods(&self, v: u32, dir: ValueOr) -> Result<()> {
         acheck!(snd_pcm_hw_params_set_periods(
             (self.1).0,
@@ -1259,9 +1357,43 @@ impl<'a> HwParams<'a> {
         .map(|_| ())
     }
 
+    pub fn set_periods_min(&self, v: u32, dir: ValueOr) -> Result<u32> {
+        let mut d = dir as c_int;
+        let mut r = v as c_uint;
+        acheck!(snd_pcm_hw_params_set_periods_min(
+            (self.1).0,
+            self.0,
+            &mut r,
+            &mut d
+        ))
+        .map(|_| r as u32)
+    }
+
+    pub fn set_periods_max(&self, v: u32, dir: ValueOr) -> Result<u32> {
+        let mut d = dir as c_int;
+        let mut r = v as c_uint;
+        acheck!(snd_pcm_hw_params_set_periods_max(
+            (self.1).0,
+            self.0,
+            &mut r,
+            &mut d
+        ))
+        .map(|_| r as u32)
+    }
+
     pub fn get_periods(&self) -> Result<u32> {
         let (mut v, mut d) = (0, 0);
         acheck!(snd_pcm_hw_params_get_periods(self.0, &mut v, &mut d)).map(|_| v as u32)
+    }
+
+    pub fn get_periods_min(&self) -> Result<u32> {
+        let (mut v, mut d) = (0, 0);
+        acheck!(snd_pcm_hw_params_get_periods_min(self.0, &mut v, &mut d)).map(|_| v as u32)
+    }
+
+    pub fn get_periods_max(&self) -> Result<u32> {
+        let (mut v, mut d) = (0, 0);
+        acheck!(snd_pcm_hw_params_get_periods_max(self.0, &mut v, &mut d)).map(|_| v as u32)
     }
 
     pub fn set_buffer_size_near(&self, v: Frames) -> Result<Frames> {
@@ -1315,6 +1447,40 @@ impl<'a> HwParams<'a> {
         .map(|_| r as u32)
     }
 
+    pub fn set_buffer_time(&self, v: u32, dir: ValueOr) -> Result<()> {
+        acheck!(snd_pcm_hw_params_set_buffer_time(
+            (self.1).0,
+            self.0,
+            v as c_uint,
+            dir as c_int
+        ))
+        .map(|_| ())
+    }
+
+    pub fn set_buffer_time_min(&self, v: u32, dir: ValueOr) -> Result<u32> {
+        let mut d = dir as c_int;
+        let mut r = v as c_uint;
+        acheck!(snd_pcm_hw_params_set_buffer_time_min(
+            (self.1).0,
+            self.0,
+            &mut r,
+            &mut d
+        ))
+        .map(|_| r as u32)
+    }
+
+    pub fn set_buffer_time_max(&self, v: u32, dir: ValueOr) -> Result<u32> {
+        let mut d = dir as c_int;
+        let mut r = v as c_uint;
+        acheck!(snd_pcm_hw_params_set_buffer_time_max(
+            (self.1).0,
+            self.0,
+            &mut r,
+            &mut d
+        ))
+        .map(|_| r as u32)
+    }
+
     pub fn get_buffer_size(&self) -> Result<Frames> {
         let mut v = 0;
         acheck!(snd_pcm_hw_params_get_buffer_size(self.0, &mut v)).map(|_| v as Frames)
@@ -1328,6 +1494,11 @@ impl<'a> HwParams<'a> {
     pub fn get_buffer_size_max(&self) -> Result<Frames> {
         let mut v = 0;
         acheck!(snd_pcm_hw_params_get_buffer_size_max(self.0, &mut v)).map(|_| v as Frames)
+    }
+
+    pub fn get_buffer_time(&self) -> Result<u32> {
+        let (mut v, mut d) = (0, 0);
+        acheck!(snd_pcm_hw_params_get_buffer_time(self.0, &mut v, &mut d)).map(|_| v as u32)
     }
 
     pub fn get_buffer_time_min(&self) -> Result<u32> {
@@ -1591,6 +1762,7 @@ impl Status {
 ///
 /// Allows setting the audio timestamp configuration before retrieving the
 /// status from the stream.
+#[derive(Debug)]
 pub struct StatusBuilder(Status);
 
 impl StatusBuilder {
@@ -1599,7 +1771,7 @@ impl StatusBuilder {
     }
 
     pub fn audio_htstamp_config(self, type_requested: AudioTstampType, report_delay: bool) -> Self {
-        let mut cfg: alsa::snd_pcm_audio_tstamp_config_t = unsafe { std::mem::zeroed() };
+        let mut cfg: alsa::snd_pcm_audio_tstamp_config_t = unsafe { core::mem::zeroed() };
         cfg.set_type_requested(type_requested as _);
         cfg.set_report_delay(report_delay as _);
         unsafe { alsa::snd_pcm_status_set_audio_htstamp_config(self.0.ptr(), &mut cfg) };
@@ -1627,7 +1799,8 @@ alsa_enum!(
 
 #[test]
 fn info_from_default() {
-    use std::ffi::CString;
+    extern crate std;
+    use ::alloc::ffi::CString;
     let pcm = PCM::open(
         &*CString::new("default").unwrap(),
         Direction::Capture,
@@ -1635,18 +1808,18 @@ fn info_from_default() {
     )
     .unwrap();
     let info = pcm.info().unwrap();
-    println!("PCM Info:");
-    println!("\tCard: {}", info.get_card());
-    println!("\tDevice: {}", info.get_device());
-    println!("\tSubdevice: {}", info.get_subdevice());
-    println!("\tId: {}", info.get_id().unwrap());
-    println!("\tName: {}", info.get_name().unwrap());
-    println!("\tSubdevice Name: {}", info.get_subdevice_name().unwrap());
+    std::println!("PCM Info:");
+    std::println!("\tCard: {}", info.get_card());
+    std::println!("\tDevice: {}", info.get_device());
+    std::println!("\tSubdevice: {}", info.get_subdevice());
+    std::println!("\tId: {}", info.get_id().unwrap());
+    std::println!("\tName: {}", info.get_name().unwrap());
+    std::println!("\tSubdevice Name: {}", info.get_subdevice_name().unwrap());
 }
 
 #[test]
 fn drop() {
-    use std::ffi::CString;
+    use ::alloc::ffi::CString;
     let pcm = PCM::open(
         &*CString::new("default").unwrap(),
         Direction::Capture,
@@ -1659,7 +1832,7 @@ fn drop() {
 
 #[test]
 fn record_from_default() {
-    use std::ffi::CString;
+    use ::alloc::ffi::CString;
     let pcm = PCM::open(
         &*CString::new("default").unwrap(),
         Direction::Capture,
@@ -1692,7 +1865,9 @@ fn open_s24() {
 
 #[test]
 fn playback_to_default() {
-    use std::ffi::CString;
+    extern crate std;
+
+    use ::alloc::ffi::CString;
     let pcm = PCM::open(
         &*CString::new("default").unwrap(),
         Direction::Playback,
@@ -1712,23 +1887,23 @@ fn playback_to_default() {
         .unwrap();
     pcm.sw_params(&swp).unwrap();
 
-    println!(
+    std::println!(
         "PCM status: {:?}, {:?}",
         pcm.state(),
         pcm.hw_params_current().unwrap()
     );
     let mut outp = Output::buffer_open().unwrap();
     pcm.dump(&mut outp).unwrap();
-    println!("== PCM dump ==\n{}", outp);
+    std::println!("== PCM dump ==\n{}", outp);
 
     let mut buf = [0i16; 1024];
     for (i, a) in buf.iter_mut().enumerate() {
-        *a = ((i as f32 * 2.0 * ::std::f32::consts::PI / 128.0).sin() * 8192.0) as i16
+        *a = ((i as f32 * 2.0 * ::core::f32::consts::PI / 128.0).sin() * 8192.0) as i16
     }
     let io = pcm.io_i16().unwrap();
     for _ in 0..2 * 44100 / 1024 {
         // 2 seconds of playback
-        println!("PCM state: {:?}", pcm.state());
+        std::println!("PCM state: {:?}", pcm.state());
         assert_eq!(io.writei(&buf[..]).unwrap(), 1024);
     }
     if pcm.state() != State::Running {
@@ -1737,21 +1912,25 @@ fn playback_to_default() {
 
     let mut outp2 = Output::buffer_open().unwrap();
     pcm.status().unwrap().dump(&mut outp2).unwrap();
-    println!("== PCM status dump ==\n{}", outp2);
+    std::println!("== PCM status dump ==\n{}", outp2);
 
     pcm.drain().unwrap();
 }
 
 #[test]
 fn print_sizeof() {
+    extern crate std;
+
     let s = unsafe { alsa::snd_pcm_status_sizeof() } as usize;
-    println!("Status size: {}", s);
+    std::println!("Status size: {}", s);
 
     assert!(s <= STATUS_SIZE);
 }
 
 #[test]
 fn format_display_from_str() {
+    use ::alloc::string::ToString;
+
     for format in ALL_FORMATS {
         assert_eq!(format, format.to_string().parse().unwrap());
     }
