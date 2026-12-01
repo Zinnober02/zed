@@ -1236,13 +1236,19 @@ fn scissor_for(
     width: u32,
     height: u32,
 ) -> Option<(i32, i32, u32, u32)> {
-    let left = mask.bounds.origin.x.as_f32().floor().max(0.0);
-    let top = mask.bounds.origin.y.as_f32().floor().max(0.0);
+    // Every edge snaps to the nearest pixel rather than opening outwards: a
+    // rounded quad is drawn as an interior plus four border strips whose clips
+    // abut, and a boundary that one side floors and the other ceils would make
+    // them overlap by a pixel. Two passes of a see-through colour there read as
+    // a brighter line along the interior, which showed up as a square outline
+    // across the middle of a round control.
+    let left = mask.bounds.origin.x.as_f32().round().max(0.0);
+    let top = mask.bounds.origin.y.as_f32().round().max(0.0);
     let right = (mask.bounds.origin.x.as_f32() + mask.bounds.size.width.as_f32())
-        .ceil()
+        .round()
         .min(width as f32);
     let bottom = (mask.bounds.origin.y.as_f32() + mask.bounds.size.height.as_f32())
-        .ceil()
+        .round()
         .min(height as f32);
     let extent_x = (right - left).max(0.0) as u32;
     let extent_y = (bottom - top).max(0.0) as u32;
