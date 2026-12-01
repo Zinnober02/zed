@@ -2168,6 +2168,9 @@ struct PathPipeline {
     #[allow(dead_code)]
     pipeline_layout: u64,
     pipeline: u64,
+    /// Declares the curve buffer's binding; the pipeline layout then references it,
+    /// so it has to outlive both.
+    descriptor_set_layout: u64,
     /// The pool the curve buffer's descriptor set comes from; freeing the pool frees
     /// the set with it.
     descriptor_pool: u64,
@@ -2427,6 +2430,21 @@ impl PathPipeline {
                 unsafe { destroy(renderer.device, self.pipeline_layout, std::ptr::null()) };
             }
             self.pipeline_layout = 0;
+        }
+        // After the layout: the layout was built from this set layout.
+        if self.descriptor_set_layout != 0 {
+            if let Some(destroy) = renderer
+                .try_dev_proc::<PFN_vkDestroyDescriptorSetLayout>("vkDestroyDescriptorSetLayout")
+            {
+                unsafe {
+                    destroy(
+                        renderer.device,
+                        self.descriptor_set_layout,
+                        std::ptr::null(),
+                    )
+                };
+            }
+            self.descriptor_set_layout = 0;
         }
         renderer.release_buffer(&mut self.vertex_buffer, &mut self.vertex_memory);
         self.vertex_mapped = std::ptr::null_mut();
@@ -3310,6 +3328,7 @@ impl VkRenderer {
         self.paths = Some(PathPipeline {
             pipeline_layout,
             pipeline,
+            descriptor_set_layout,
             descriptor_pool,
             descriptor_set,
             vertex_buffer,

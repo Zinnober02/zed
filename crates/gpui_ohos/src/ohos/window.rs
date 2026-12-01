@@ -845,10 +845,10 @@ impl Drop for OhosWindow {
         ));
         self.shared.mark_closed();
         super::inputmethod::forget(self.shared.id());
-        // 主窗口不走这条：它属于入口 ability，让宿主关它会连整个界面一起结束，只有系统
-        // 自己的关闭按钮该结束它，而那条路会先问应用。
-        let is_main = self.shared.is_primary();
-        if !is_main && !QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
+        // 应用自己关窗口时只有这一次通知，主窗口也一样：每个窗口都是同一个 ability 的
+        // 一个实例，结束那个实例就结束这个窗口。退出走的是另一条路，那条路给每个窗口都发了
+        // QUIT，所以这里不用再发。
+        if !QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
             host::window_op_for(self.shared.id(), host::op::CLOSE_WINDOW, "");
         }
     }

@@ -740,7 +740,17 @@ pub fn set_host_ops(env: *mut c_void, id: &[u8], ops: *mut c_void) {
 
 /// 丢掉这个窗口的记录。
 pub fn release_host(id: &[u8]) {
-    let released = sinks().by_id.remove(id);
+    let released = {
+        let mut registry = sinks();
+        let released = registry.by_id.remove(id);
+        // Commands that name no window act on the main one. If that window is the one
+        // going away, one of the rest takes the role; leaving the name behind makes
+        // every later command fail against a window that is no longer there.
+        if registry.main == id {
+            registry.main = registry.by_id.keys().next().cloned().unwrap_or_default();
+        }
+        released
+    };
     if let Some(released) = released {
         retire(&released);
     }

@@ -120,6 +120,8 @@ pub(crate) struct OhosPlatform {
     app_menu_validate: RefCell<Option<Box<dyn FnMut(&dyn Action) -> bool>>>,
     open_urls: RefCell<Option<Box<dyn FnMut(Vec<String>)>>>,
     on_quit: RefCell<Option<Box<dyn FnMut() -> bool>>>,
+    /// 应用的关闭处理是否已经跑过。窗口是一个个消失的，而它只能跑一次。
+    quit_delivered: Cell<bool>,
     on_reopen: RefCell<Option<Box<dyn FnMut()>>>,
     on_system_wake: RefCell<Option<Box<dyn FnMut()>>>,
     appearance: Cell<WindowAppearance>,
@@ -183,6 +185,7 @@ impl OhosPlatform {
             app_menu_validate: RefCell::new(None),
             open_urls: RefCell::new(None),
             on_quit: RefCell::new(None),
+            quit_delivered: Cell::new(false),
             on_reopen: RefCell::new(None),
             on_system_wake: RefCell::new(None),
             pending_thermal: Cell::new(false),
@@ -352,13 +355,13 @@ impl OhosPlatform {
             }
             host::event::LIFECYCLE => match arg {
                 "background" | "destroy" => {
-                    // Take the callback out first: holding the RefMut across the call
-                    // would panic when it is stored back.
-                    let mut callback = self.on_quit.borrow_mut().take();
-                    if let Some(callback) = callback.as_mut() {
-                        let _ = callback();
-                    }
-                    *self.on_quit.borrow_mut() = callback;
+                    // Every window of this build is an instance of the same ability, so
+                    // the instance that started first reports these for its own window
+                    // alone: it goes to the background when the user closes that window,
+                    // and is destroyed right after, while the rest of the application is
+                    // still up. Ending the run there cleared every window of the
+                    // application, which is what took them all down together.
+                    self.end_run_if_no_windows_left(arg);
                 }
                 "newwant" => {
                     // The RefMut temporary lives until the end of the if-let body, so
@@ -514,6 +517,15 @@ impl OhosPlatform {
     ///
     /// 请求的载荷是 JSON：{"token": "p12", "files": bool, "directories": bool,
     /// "multiple": bool}。宿主把 token 原样放回它自己的答复里。
+    /// The window a picker should be shown in: the one the user is looking at.
+    ///
+    /// The picker renders inside the window it is given, so naming the wrong one
+    /// puts it behind that window: with several open, the folder dialog opened in
+    /// the first one was covered by the second and could not be dismissed.
+    fn picker_window(&self) -> String {
+        self.focused_surface().unwrap_or_default()
+    }
+
     pub(crate) fn pick_raw(
         &self,
         files: bool,
@@ -544,7 +556,7 @@ impl OhosPlatform {
             (fields::DIRECTORIES, serde_json::Value::Bool(directories)),
             (fields::MULTIPLE, serde_json::Value::Bool(multiple)),
         ]);
-        host::window_op(host::op::PICK_PATHS, &payload);
+        host::window_op_for(&self.picker_window(), host::op::PICK_PATHS, &payload);
         receiver
     }
 
@@ -746,6 +758,9 @@ impl OhosPlatform {
             window.notify_closed();
             window.mark_closed();
         }
+        // 最后一个窗口的 surface 走了，这一轮就没有窗口了：它的 ability 实例也随之消失，
+        // 不会再报 destroy，应用的关闭处理只能从这里起头。
+        self.end_run_if_no_windows_left(id);
         forget_window(&self.registry.handles, id);
         self.registry
             .windows
@@ -932,6 +947,34 @@ impl OhosPlatform {
             .iter()
             .filter(|window| !window.is_closed())
             .count()
+    }
+
+    /// 结束这一轮运行，前提是一个窗口都不剩。
+    ///
+    /// 每个窗口都是同一个 ability 的一个实例，而最先启动的那个实例在它自己的窗口关掉时
+    /// 就报 destroy，此时应用里还有别的窗口在跑；它的关闭处理会把所有窗口一起清掉。所以
+    /// 只有窗口真的一个不剩时才交给应用的关闭处理，最后归零由 surface_destroyed 报，那个
+    /// 实例已经不在了，不会再报第二次。
+    fn end_run_if_no_windows_left(&self, source: &str) {
+        if self.quit_delivered.get() {
+            return;
+        }
+        let remaining = self.window_count();
+        if remaining > 0 {
+            super::vk::log(&format!(
+                "[gpui_ohos] {source}: {remaining} window(s) still open, the run continues"
+            ));
+            return;
+        }
+        self.quit_delivered.set(true);
+        super::vk::log(&format!(
+            "[gpui_ohos] {source}: no windows left, ending the run"
+        ));
+        let mut callback = self.on_quit.borrow_mut().take();
+        if let Some(callback) = callback.as_mut() {
+            let _ = callback();
+        }
+        *self.on_quit.borrow_mut() = callback;
     }
 
     /// 问这个 id 下的窗口能不能关。
@@ -1602,7 +1645,7 @@ impl Platform for OhosPlatform {
                 serde_json::Value::String(suggested_name.unwrap_or("").to_string()),
             ),
         ]);
-        host::window_op(host::op::PICK_NEW_PATH, &payload);
+        host::window_op_for(&self.picker_window(), host::op::PICK_NEW_PATH, &payload);
         let (tx, rx) = oneshot::channel();
         self.foreground_executor
             .spawn(async move {
