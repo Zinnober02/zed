@@ -6,7 +6,9 @@
 # is checked by building the app crate, whose dependency graph covers it.
 set -e
 
-files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.rs$' || true)
+# Vendored crates are kept byte-identical to the released sources: a reformat
+# here turns a few-line patch into a whole-crate diff the next time it is read.
+files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.rs$' | grep -v '^patches/' || true)
 if [ -z "$files" ]; then
     exit 0
 fi
