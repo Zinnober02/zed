@@ -17,6 +17,18 @@ pub fn application() -> gpui::Application {
     gpui::Application::with_platform(current_platform(false))
 }
 
+/// Keeps an application started with [`gpui::Application::run_embedded`] alive.
+///
+/// The platform run loop belongs to the host, so nothing on the stack holds the
+/// application once `run_embedded` returns. The backend keeps the handle and
+/// drops it with the platform thread.
+pub fn retain_application(handle: gpui::ApplicationHandle) {
+    #[cfg(target_env = "ohos")]
+    gpui_ohos::retain_application(handle);
+    #[cfg(not(target_env = "ohos"))]
+    std::mem::forget(handle);
+}
+
 pub fn headless() -> gpui::Application {
     gpui::Application::with_platform(current_platform(true))
 }

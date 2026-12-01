@@ -327,11 +327,6 @@ impl Application {
 
         #[cfg(target_family = "wasm")]
         std::mem::forget(self);
-        // OHOS loads GPUI into a host process whose run loop outlives this call.
-        #[cfg(target_env = "ohos")]
-        {
-            _ = Box::leak(Box::new(self));
-        }
     }
 
     /// Start the application for an embedder that drives the run loop itself.

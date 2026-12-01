@@ -50,7 +50,7 @@ pub(crate) mod op {
     pub const START_DRAG: i32 = 22;
 }
 
-/// 问宿主的那些问题。答案是一份 JSON 文档，形状按 op 写在 `query` 上方。
+/// 问宿主的那些问题。答案是一份 JSON 文档，形状按 op 写在各条常量上。
 pub(crate) mod query {
     /// Open a picked file read/write and return its descriptor.
     pub const OPEN_FILE: i32 = 105;
@@ -84,9 +84,8 @@ pub(crate) mod event {
     pub const BENCHMARK: i32 = 8;
     /// The pointer entered or left a window: "<surface id>\t1" or "...\t0".
     pub const HOVER: i32 = 9;
-    /// The host answers a question the backend asked: the argument is
-    /// "<request number>\t<status code>\t<JSON document>", per the table above `query`.
-    /// JSON escapes tabs inside strings, so splitting the first two fields stays safe.
+    /// 宿主回答后端提的问题：参数是 "<请求号>\t<状态码>\t<JSON 文档>"。JSON 会把字符串里的
+    /// 制表符转义，所以只切前两段是安全的。
     pub const QUERY_ANSWER: i32 = 10;
     /// The system's heat level changed, as one of `@ohos.thermal`'s numbers.
     ///
@@ -289,16 +288,6 @@ fn watch_queries(waiters: &'static QueryWaiters) {
     }
 }
 
-/// 每个问题回答什么形状（宿主用 JSON.stringify 产生，这里按 op 取用）：
-///
-///   OPEN_FILE (105)        数字：picker 打开文件拿到的描述符；打不开是 null
-///   LIST_DIR (106)         数组：[{"name": string, "is_dir": bool, "uri": string}]
-///   RESTORE_FOLDER (107)   字符串：上次的目录 URI；没有是 null
-///   CREATE_DIR (109) / REMOVE (110) / RENAME (111) / CLOSE_FILE (112)
-///                          true 表示成功，其它值是错误文本
-///   窗口矩形/状态/配色/id (100-103)  后端已不再提问，页面仍按 JSON 回答
-///
-/// 这份表与 pages/Index.ets 的 QUERY_* 分支一一对应，改一边就要改另一边。
 pub(crate) async fn query(op: i32, arg: &str) -> anyhow::Result<serde_json::Value> {
     let ops = OPS
         .get()

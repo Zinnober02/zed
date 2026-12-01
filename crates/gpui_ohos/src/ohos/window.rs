@@ -19,13 +19,13 @@ use raw_window_handle::{
 
 use crate::{
     AtlasTextureKind, Bounds, Capslock, ContentMask, Decorations, DispatchEventResult,
-    ForegroundExecutor, FrameRequestSource, GpuSpecs, Modifiers, MonochromeSprite, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathCurve, PathPaint, PathTile, Pixels,
-    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
-    PolychromeSprite, PrimitiveBatch, PromptButton, PromptLevel, Quad, RequestFrameOptions,
-    ScaledPixels, Scene, ScrollDelta, ScrollEvent, ScrollSource, Size, TouchPhase, Underline,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
-    WindowParams, WindowVisibility, point, px,
+    FrameRequestSource, GpuSpecs, Modifiers, MonochromeSprite, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathCurve, PathPaint, PathTile, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
+    PrimitiveBatch, PromptButton, PromptLevel, Quad, RequestFrameOptions, ScaledPixels, Scene,
+    ScrollDelta, ScrollEvent, ScrollSource, Size, TouchPhase, Underline, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowParams,
+    WindowVisibility, point, px,
 };
 
 use super::atlas::{AtlasUpload, OhosAtlas};
@@ -49,8 +49,7 @@ const MULTI_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 /// 手指与触控板的落点每次都会有偏差，容差太小会让双击认不出来。
 const MULTI_CLICK_RADIUS: f32 = 5.0;
 
-/// Logical-to-device pixel scale. The 2in1 panel is 3120x2080 at a high DPI,
-/// so a logical pixel maps to ~3 device pixels (otherwise 16px text is tiny).
+/// 逻辑像素到设备像素的比例。面板 DPI 很高，一个逻辑像素约合三个设备像素。
 pub(crate) const SCALE: f32 = 3.0;
 
 /// Frames left in the forced-redraw benchmark; zero means the normal
@@ -109,13 +108,8 @@ impl Default for WindowCallbacks {
     }
 }
 
-/// Text read from the editor for the input method.
-///
-/// Reading it costs a copy of everything it covers and the platform asks on every
-/// frame, so it is read again only when a frame was drawn since the last read: gpui
-/// draws only when the scene was invalidated and an edit always invalidates it. The
-/// interval keeps a scene invalidated on every frame — a selection being dragged —
-/// from paying for the copy on every frame.
+/// 从编辑器读来交给输入法的文本。上一次读取之后画过一帧、或超过 `IME_TEXT_INTERVAL`
+/// 才重读：读一次要复制它覆盖的全部内容，而平台每一帧都会问。
 struct ImeText {
     text: Arc<String>,
     /// UTF-16 offset in the document where the text starts.
@@ -136,11 +130,8 @@ const IME_TEXT_INTERVAL: Duration = Duration::from_millis(100);
 pub(crate) struct WindowShared {
     /// Host-side window id ("gpui_surface" or "gpui_surface_N").
     id: String,
-    /// Whether this is the window bound to the primary surface.
-    ///
-    /// The main window is a state the platform tracks. It used to be a name
-    /// comparison against the host's primary id, which broke the moment anything
-    /// else carried that name.
+    /// Whether this is the window bound to the primary surface. The platform tracks it
+    /// as a state, so nothing compares ids by name.
     is_primary: Cell<bool>,
     surface: Rc<RefCell<SurfaceState>>,
     bounds: RefCell<Bounds<Pixels>>,
@@ -159,8 +150,7 @@ pub(crate) struct WindowShared {
     pressed_button: Cell<Option<MouseButton>>,
     /// 上一次按下落在哪里、什么时候、按的哪个键。
     ///
-    /// gpui 不替平台算多击：`click_count` 由每个后端自己维护，Windows、Linux、Web
-    /// 各有各的那一份。这里少算过一次，双击选词在鸿蒙上一直没生效过。
+    /// gpui 不替平台算多击，`click_count` 由每个后端自己维护。
     last_click_position: Cell<Point<Pixels>>,
     last_click_at: Cell<Option<Instant>>,
     click_button: Cell<MouseButton>,
@@ -199,8 +189,6 @@ pub(crate) struct WindowShared {
     /// surface 重建与窗口重新可见这几种情况下没有内容变化可依，显示上却留着旧的画面，
     /// 所以由这里显式要求一次，经 `require_presentation` 交给 gpui。
     present_due: Cell<bool>,
-    #[allow(dead_code)]
-    foreground_executor: ForegroundExecutor,
 }
 
 impl WindowShared {
@@ -208,7 +196,6 @@ impl WindowShared {
         id: String,
         surface: Rc<RefCell<SurfaceState>>,
         _params: WindowParams,
-        foreground_executor: ForegroundExecutor,
     ) -> Rc<Self> {
         let (w, h) = {
             let s = surface.borrow();
@@ -259,7 +246,6 @@ impl WindowShared {
             atlas: Arc::new(OhosAtlas::new()),
             pending_uploads: RefCell::new(Vec::new()),
             present_due: Cell::new(true),
-            foreground_executor,
         })
     }
 
@@ -457,10 +443,8 @@ impl WindowShared {
         allowed
     }
 
-    /// Tell the application the platform window is gone.
-    ///
-    /// Without this the application only cleared a window it closed itself, so a
-    /// window closed from the system stayed in the session and came back.
+    /// 通知应用这个平台窗口已经不在了。应用自己关的窗口走 `Drop`，从系统那一侧关的只
+    /// 有这一条路，缺了它那个窗口就留在会话里，下次启动又出现。
     pub(crate) fn notify_closed(&self) {
         let close = self.callbacks.borrow_mut().close.take();
         super::vk::log(&format!(
@@ -489,18 +473,15 @@ impl WindowShared {
         }
         let mut guard = self.input_handler.borrow_mut();
         let Some(handler) = guard.as_mut() else {
-            // Silent before, which left "the composition showed and nothing
-            // happened" with no trace at all.
+            // 不记这一行的话，组字面板弹出来什么也没发生就完全没有痕迹。
             super::vk::log(&format!(
                 "[gpui_ohos] ime dropped for {}: no input handler",
                 self.id
             ));
             return;
         };
-        // A handler that keeps no text of its own - the terminal is one - reports an
-        // empty range, and replacing that with nothing swallowed the key. There is
-        // nothing to delete there, so the key is dispatched once the handler is
-        // released and the view decides.
+        // 不保存文本的处理器（终端就是一个）报的是空范围，把它换成空串等于吞掉按键。那里
+        // 没有可删的东西，所以放开处理器之后再派发按键，由视图决定含义。
         let mut keys_to_dispatch: Option<(Key, usize)> = None;
         match command {
             ImeCommand::Commit(text) => insert_text(handler, text),
@@ -520,9 +501,6 @@ impl WindowShared {
                     Some(*start as usize..*end as usize)
                 };
                 handler.replace_and_mark_text_in_range(range, text, None);
-            }
-            ImeCommand::ClearPreview => {
-                handler.unmark_text();
             }
             // 输入法替应用接下的回车：按键路径上不会有它了，这里补一次分派。
             ImeCommand::Enter => keys_to_dispatch = Some((Key::ENTER, 1)),
@@ -752,16 +730,12 @@ impl WindowShared {
         }
     }
 
-    /// 记下这次按下并发出事件。
-    ///
-    /// 这是第几击由这一侧算：gpui 不替平台算，Windows、Linux、Web 各有各的那一份。
-    /// 长按要的是编辑器眼里的一次双击（选中按住处的那一个词），而手指只按了一次，
-    /// 那种情况由 `long_press` 直接给 2。
+    /// 记下这次按下并发出事件。这是第几击由这一侧算，gpui 不替平台算。
     fn press(&self, button: MouseButton, position: Point<Pixels>, click_count: usize) {
         self.pointer_position.set(position);
         self.pressed_button.set(Some(button));
-        // 抬起报的是按下时的次数，所以这里要把状态写上：长按给的是 2，不写的话抬起会
-        // 报上一次点击留下的数。同时记下时刻，否则下一次轻点会凑出一次并不存在的连击。
+        // 抬起报的是按下时的次数，所以状态要在这里写上；时刻也要记，否则下一次轻点
+        // 会凑出一次并不存在的连击。
         self.click_count.set(click_count);
         self.last_click_at.set(Some(Instant::now()));
         self.last_click_position.set(position);
@@ -784,9 +758,8 @@ impl WindowShared {
 
     /// 长按：光标落在按住处，并选中那里的一个词。
     ///
-    /// 编辑器对「选中一个词」的实现就是双击（`editor/src/selection.rs` 里
-    /// `click_count == 2` 取 `surrounding_word`），所以这里报 2；次数不经过点击计数，
-    /// 否则手指只按了一次，计数会给出 1。
+    /// 编辑器把 `click_count == 2` 当成选中一个词，所以这里直接报 2，不经过点击计数：
+    /// 手指只按了一次，计数会给出 1。
     pub(crate) fn long_press(&self, position: Point<Pixels>) {
         self.press(MouseButton::Left, position, 2);
     }
@@ -855,27 +828,16 @@ pub(crate) struct OhosWindow {
     shared: Rc<WindowShared>,
 }
 
-/// Whether closing a window from the application also closes the platform window.
+/// 应用已经要求退出的标记。
 ///
-/// Applies to every window but the main one: ending the ability behind a window takes the
-/// whole application down, and the main window belongs to the entry ability.
-const CLOSE_WINDOW_WITH_APP: bool = true;
-
-/// Set once the application has asked to quit.
-///
-/// Windows dropped as part of that quit must not each ask the host to close
-/// their own window: the host is already ending the whole application, and doing
-/// both left white windows behind, because the host destroyed the surfaces while
-/// the window's own instance was going away.
+/// 随之丢掉的窗口不必各自再让宿主关自己的窗口：宿主已经在结束整个应用了。
 pub(crate) static QUITTING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 impl Drop for OhosWindow {
     fn drop(&mut self) {
-        // The application drops this whenever it closes a window itself, and that
-        // is the only notice this side gets of it. Without marking the window
-        // closed the frame loop kept asking a window the application no longer
-        // had to draw, and every frame came back "window not found".
+        // 应用自己关窗口时只有这一次通知。不把窗口标成已关，帧循环会一直去问一个已经
+        // 不存在的窗口。
         super::vk::log(&format!(
             "[gpui_ohos] dropped by the application: {} (primary={})",
             self.shared.id(),
@@ -883,14 +845,10 @@ impl Drop for OhosWindow {
         ));
         self.shared.mark_closed();
         super::inputmethod::forget(self.shared.id());
-        // Never for the main window. It belongs to the entry ability, and asking
-        // the host to close it takes that ability - and with it the whole user
-        // interface - down, which is what left every other window blank. The
-        // system's own close button is the only thing that should end it, and that
-        // path asks the application first.
+        // 主窗口不走这条：它属于入口 ability，让宿主关它会连整个界面一起结束，只有系统
+        // 自己的关闭按钮该结束它，而那条路会先问应用。
         let is_main = self.shared.is_primary();
-        if CLOSE_WINDOW_WITH_APP && !is_main && !QUITTING.load(std::sync::atomic::Ordering::Relaxed)
-        {
+        if !is_main && !QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
             host::window_op_for(self.shared.id(), host::op::CLOSE_WINDOW, "");
         }
     }
@@ -1060,11 +1018,9 @@ impl PlatformWindow for OhosWindow {
         self.shared.callbacks.borrow_mut().request_frame = Some(callback);
     }
 
-    /// 空实现是这里的正解，沿用 trait 的默认实现。宿主每次刷新都无条件送来
-    /// 一次请求，帧请求源从不停止，这个入口要唤醒的东西不存在；把它接到
-    /// `want_tick` 上只会让帧在结束前替自己请求下一帧，而主循环在画之前就取走
-    /// 了那个标志，于是每一轮都把下一轮从睡眠里救回来（实测一秒 8493 轮）。
-    /// macOS、Windows、X11 也都是默认的空实现。
+    /// 沿用 trait 的空默认实现。宿主每次刷新都无条件送来一次请求，帧请求源从不停止，
+    /// 这个入口要唤醒的东西不存在；接到 `want_tick` 上只会让帧在结束前替自己请求下一帧，
+    /// 而主循环在画之前就取走了那个标志，于是每一轮都把下一轮从睡眠里救回来。
     fn schedule_frame(&self) {}
 
     /// 与 `schedule_frame` 同理：`invalidator.wake_platform` 在同一个条件下

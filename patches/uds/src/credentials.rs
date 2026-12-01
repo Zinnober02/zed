@@ -1,7 +1,6 @@
 #![allow(
     clippy::match_ref_pats, // looks more optimized with long array
     clippy::needless_borrowed_reference,
-    deprecated // socklen_t::max_value() predates the MAX constant
 )]
 
 use std::io::ErrorKind::*;
@@ -83,7 +82,7 @@ impl SendCredentials {
 pub fn selinux_context(fd: RawFd, buffer: &mut [u8]) -> Result<usize, io::Error> {
     unsafe {
         let ptr = buffer.as_mut_ptr() as *mut c_void;
-        let mut capacity = buffer.len().min(socklen_t::max_value() as usize) as socklen_t;
+        let mut capacity = buffer.len().min(socklen_t::MAX as usize) as socklen_t;
         match getsockopt(fd, SOL_SOCKET, SO_PEERSEC, ptr, &mut capacity) {
             -1 => Err(io::Error::last_os_error()),
             _ => Ok(capacity as usize),
@@ -278,7 +277,7 @@ pub fn peer_credentials(conn: RawFd) -> Result<ConnCredentials, io::Error> {
                 "unknown version of peer credentials",
             )),
             _ => {
-                let mut groups = [u32::max_value(); 16]; // set all unused group slots to ~0
+                let mut groups = [u32::MAX; 16]; // set all unused group slots to ~0
                 let filled_groups = xucred.cr_groups.iter().take(xucred.cr_ngroups as usize);
                 for (&src, dst) in filled_groups.zip(&mut groups) {
                     *dst = src.into();
@@ -368,7 +367,7 @@ pub fn peer_credentials(conn: RawFd) -> Result<ConnCredentials, io::Error> {
                     egid: egid as u32,
                 })
             } else if euid != -1i32 as uid_t && ngroups > 0 && groups_ptr != ptr::null() {
-                let mut groups = [u32::max_value(); 16];
+                let mut groups = [u32::MAX; 16];
                 let number_of_groups = ngroups.min(16) as u8;
                 for i in 0..number_of_groups {
                     groups[i as usize] = *groups_ptr.offset(i as isize);
@@ -379,7 +378,7 @@ pub fn peer_credentials(conn: RawFd) -> Result<ConnCredentials, io::Error> {
                     groups,
                 })
             } else if euid != -1i32 as uid_t && egid != -1i32 as gid_t {
-                let mut groups = [u32::max_value(); 16];
+                let mut groups = [u32::MAX; 16];
                 groups[0] = egid as u32;
                 Ok(ConnCredentials::MacOsLike {
                     euid: euid as u32,

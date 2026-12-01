@@ -3446,11 +3446,7 @@ impl Interactivity {
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                // OHOS synthesizes scroll events for touch, which the hitbox
-                // bookkeeping does not see, so fall back to the bounds test.
-                let should_handle = hitbox.should_handle_scroll(window)
-                    || (cfg!(target_env = "ohos") && hitbox.bounds.contains(&event.position));
-                if phase == DispatchPhase::Bubble && should_handle {
+                if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     let mut scroll_offset = scroll_offset.borrow_mut();
                     let old_scroll_offset = *scroll_offset;
                     let mut delta = event.delta.pixel_delta(line_height);
@@ -3493,9 +3489,6 @@ impl Interactivity {
                     scroll_offset.x += delta_x;
                     if *scroll_offset != old_scroll_offset {
                         cx.notify(current_view);
-                        if cfg!(target_env = "ohos") {
-                            cx.stop_propagation();
-                        }
                     }
                 }
             });

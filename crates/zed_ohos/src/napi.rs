@@ -1,16 +1,14 @@
 //! libinkstone.so 的 NAPI 层。
 //!
-//! 这个库加载时做两件事：把同目录的 liburing_shim.so 写进 LD_PRELOAD，以及向引擎登记模块。
-//! 引擎在 ArkTS 第一次 import 时调 Init：先跑应答编码的自检，再登记导出。
-//!
-//! 自检失败与导出表登记不上都就地终止进程：两种情况的线上表现都是没反应。
+//! 库加载时把同目录的 liburing_shim.so 写进 LD_PRELOAD 并向引擎登记模块；自检失败与导出表
+//! 登记不上都就地终止进程，两者在线上都表现为没反应。
 
 mod app_env;
 mod arkui;
 mod backend;
 mod drag;
-// 生成的绑定里名字都是 NDK 的写法，成员也有一批这一层用不到：这几条放行在模块这一层，
-// 不必让每个使用点各写一遍。
+// 生成的绑定用 NDK 的命名，枚举里还有这一层用不到的成员：放行写在模块这一层，不必让
+// 每个使用点各写一遍。
 #[allow(
     non_camel_case_types,
     non_snake_case,
@@ -89,5 +87,5 @@ extern "C" fn register_entry_module() {
 /// 把登记函数放进 .init_array：动态链接器加载这个库时按段里的顺序调用它们，时机与 C++
 /// 的 __attribute__((constructor)) 相同。
 #[used]
-#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[unsafe(link_section = ".init_array")]
 static REGISTER: extern "C" fn() = register_entry_module;

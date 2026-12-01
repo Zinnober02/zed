@@ -73,7 +73,7 @@ pub(crate) fn next_generation() -> u64 {
 static PENDING: Mutex<VecDeque<Envelope>> = Mutex::new(VecDeque::new());
 
 /// 入口收到一条输入时调它。这里不判有效性：调用点各自知道它手里那条是不是已经过时。
-pub(crate) fn submit(_window: impl Into<String>, generation: u64, input: Input) {
+pub(crate) fn submit(generation: u64, input: Input) {
     let envelope = Envelope {
         sequence: SEQUENCE.fetch_add(1, Ordering::Relaxed),
         generation,

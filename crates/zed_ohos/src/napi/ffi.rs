@@ -45,7 +45,7 @@ pub struct PropertyDescriptor {
     pub data: *mut c_void,
 }
 
-/// 属性的标志：napi_default 是 0，与导出层原来交的一样。
+/// 属性的标志：napi_default。
 pub const NAPI_DEFAULT_ATTRIBUTES: c_int = 0;
 
 /// napi_threadsafe_function_call_mode：非阻塞投递。

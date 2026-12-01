@@ -11,6 +11,7 @@ mod inputmethod;
 mod key_router;
 mod keyboard;
 mod platform;
+mod probe;
 mod protocol_fields;
 mod text_system;
 mod vk;
@@ -51,17 +52,11 @@ pub(crate) fn json_object(pairs: Vec<(&str, serde_json::Value)>) -> String {
     json_value(pairs).to_string()
 }
 
-pub use inputmethod::{
-    commit_text as ime_commit_text, delete_backward as ime_delete_backward,
-    delete_forward as ime_delete_forward, finish_preview as ime_finish_preview,
-    preview_text as ime_preview_text,
-};
-
 pub fn log_line(message: &str) {
     vk::log(message);
 }
 
-use crate::{App, Application, MouseButton, NavigationDirection, Platform};
+use crate::{ApplicationHandle, MouseButton, NavigationDirection, Platform};
 
 use platform::OhosPlatform;
 
@@ -180,8 +175,7 @@ impl PlatformQueue {
         false
     }
 
-    /// Wake the loop without handing it work: the caller set state it has to look
-    /// at, such as a pending frame request.
+    /// 唤醒循环但不交活：调用方自己设了状态，比如一个还没处理的帧请求。
     ///
     /// 通知与 take() 里"看完标志再睡"用同一把锁：只对着条件变量叫一声会撞上还没睡下
     /// 的等待者，那一拍的通知就丢了，于是这一帧要等到下一次 vsync 才画出来。
@@ -193,12 +187,10 @@ impl PlatformQueue {
         self.wake.notify_all();
     }
 
-    /// Take everything queued so far, waiting up to `timeout` for the first one.
-    /// An empty result means the wait ran out, not that there is nothing to do:
-    /// frames are driven by the host, so a quiet queue is normal.
+    /// 取走此刻排着的全部作业，等到第一条为止，最长 `timeout`。
     ///
     /// 已经记下的帧请求同样结束等待：vsync 回调大多出现在平台线程正在画帧的时候，那次通知
-    /// 没有人接，只剩这个标志。
+    /// 没有人接，只剩这个标志。空结果只表示等超时了，不表示无事可做：帧由宿主驱动。
     pub(crate) fn take(&self, timeout: Duration) -> Vec<Queued> {
         let mut queued = self
             .queued
@@ -212,13 +204,11 @@ impl PlatformQueue {
     }
 }
 
-/// The gate the platform's thread holds while it draws a frame.
+/// 平台线程画帧时持有的闸门。
 ///
-/// The host destroys a native window as soon as its own call returns, so that call
-/// waits on this gate first: taking it means the frame in flight has finished, and
-/// the platform's thread reads the retired list before drawing, so no frame starts
-/// on a released window. The platform's thread never waits for the ArkUI thread
-/// inside that span, so the wait always ends.
+/// 宿主在自己的调用返回后立刻销毁 native window，所以它先等这把闸门：拿到它说明在飞的那
+/// 一帧已经结束，而平台线程画之前会读退役表，于是不会有帧画到已释放的窗口上。这一段里
+/// 平台线程从不反过来等 ArkUI 线程，所以这次等待总会结束。
 static PRESENT_GATE: Mutex<()> = Mutex::new(());
 
 /// Windows the host is about to release, waiting for the platform's thread to
@@ -266,6 +256,14 @@ fn new_platform() -> Rc<OhosPlatform> {
     platform
 }
 
+/// 让应用在 `Application::run_embedded` 返回之后继续存活。
+///
+/// 平台的 run loop 由宿主驱动，`run_embedded` 返回的句柄是唯一让应用不被释放的
+/// 东西，所以它要留在平台线程上，随线程结束一起丢掉。
+pub fn retain_application(handle: ApplicationHandle) {
+    with_current(|platform| platform.retain_application(handle));
+}
+
 /// Whether the platform thread has been started. The boot entry is called from a
 /// JavaScript thread, which owns nothing, so this - not a thread local - decides
 /// whether a surface belongs to a running platform.
@@ -281,13 +279,10 @@ static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// line per frame and bury the report that says where the trouble started.
 static RECOVERED_PANICS: Mutex<(u64, Option<Instant>)> = Mutex::new((0, None));
 
-/// Run one step of the platform loop so that a panic inside it cannot end the
-/// thread: the thread answers every request the host makes, and letting it end takes
-/// input, window closes and frame requests with it.
+/// 跑平台循环的一步，让其中的 panic 结束不了这个线程：宿主提出的每个请求都由它回答。
 ///
-/// After a panic the thread only promises to keep serving the queue, since the state
-/// may have been left partway through an update. The panic hook has already written
-/// the message and backtrace; this adds the step it came from.
+/// panic 之后状态可能停在更新中途，线程只保证继续服务队列。消息与回溯由 panic hook 写过，
+/// 这里补上出事的那个步骤。
 fn run_platform_step(stage: &str, step: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)).is_err() {
         vk::log(&format!("[gpui_ohos] panic caught in {stage}; continuing"));
@@ -421,11 +416,8 @@ where
         }
     }
 }
-/// Entry point used by gpui_platform.
-///
-/// Reuses the platform the host already attached a surface to, so an
-/// application that builds its own `Application` (Zed) ends up on the same
-/// platform as the entry point that received the surface.
+/// gpui_platform 的入口：复用宿主已经挂了 surface 的那个平台，所以自己构造
+/// `Application` 的应用（Zed）落在同一个平台上。
 pub fn current_platform(_headless: bool) -> Rc<dyn Platform> {
     with_current(|platform| platform.clone() as Rc<dyn Platform>)
         .unwrap_or_else(|| new_platform() as Rc<dyn Platform>)
@@ -442,11 +434,8 @@ pub fn install_panic_hook() {
             std::backtrace::Backtrace::force_capture()
         );
         vk::log(&message);
-        // The next launch mirrors this file into hilog, which survives a crash
-        // that kills the process mid log flush.
-        //
         // 写不进去必须留下记录：记录文件不存在与写入失败看起来完全一样，
-        // 只凭文件为空无法断定有没有崩溃。
+        // 只凭文件为空无法断定有没有崩溃。下一次启动会把这份文件镜像进 hilog。
         match root_dir() {
             Some(root) => {
                 let path = format!("{root}/panics.log");
@@ -504,59 +493,6 @@ where
         return 0;
     }
     start_platform(id, window, width, height, move |_platform| run_app())
-}
-
-/// Start a GPUI application on an XComponent surface and render the first frame.
-///
-/// GPUI's `Platform::run` only records the launch callback, so it is invoked here
-/// once the surface exists; the ArkTS frame loop then drives later frames.
-pub fn run_with_surface<F>(
-    id: &str,
-    window: *mut c_void,
-    width: u32,
-    height: u32,
-    log: LogFn,
-    app: F,
-) -> i32
-where
-    F: FnOnce(&mut App) + Send + 'static,
-{
-    vk::set_logger(log);
-    vk::log(&format!(
-        "[gpui_ohos] run_with_surface id={id} window={:p} {}x{}",
-        window, width, height
-    ));
-    let id = id.to_string();
-    let window = NativeWindow(window);
-    if PLATFORM_STARTED.swap(true, Ordering::SeqCst) {
-        post(move |platform| {
-            platform.add_surface(&id, window.as_ptr(), width, height);
-            platform.request_frames();
-        });
-        return 0;
-    }
-    start_platform(id, window, width, height, move |platform| {
-        let platform: &Rc<OhosPlatform> = platform;
-        {
-            let text_system = platform.text_system();
-            let names = text_system.all_font_names();
-            vk::log(&format!("[gpui_ohos] text_system fonts={}", names.len()));
-            if let Some(sample) = names.iter().find(|name| name.contains("HarmonyOS")) {
-                vk::log(&format!("[gpui_ohos] text_system sample={sample}"));
-            }
-        }
-        {
-            // Clipboard self-test: write needs no permission, read needs the
-            // READ_PASTEBOARD ACL permission.
-            let marker = "gpui_ohos clipboard test";
-            let wrote = clipboard::write_text(marker);
-            let read = clipboard::read_text();
-            vk::log(&format!(
-                "[gpui_ohos] clipboard write={wrote} read={read:?}"
-            ));
-        }
-        Application::with_platform(platform.clone() as Rc<dyn Platform>).run(app);
-    })
 }
 
 /// List a picked directory. The answer is awaited, never waited for on the host's
@@ -617,11 +553,6 @@ pub fn rename_picked_path_async(
 /// Logical pixels per device pixel used by the backend renderer.
 pub fn scale() -> f32 {
     window::SCALE
-}
-
-/// Take the folder URI the host restored from persisted authorization.
-pub fn take_restore_folder() -> Option<String> {
-    with_current(|platform| platform.take_restore_folder()).flatten()
 }
 
 /// Install the host function pointers supplied by the ArkTS layer.
@@ -744,44 +675,7 @@ pub fn surface_destroyed(id: &str) {
     ));
 }
 
-mod ime_probe {
-    use std::cell::RefCell;
-    use std::time::Instant;
-
-    thread_local! {
-        static STATE: RefCell<Option<(Instant, Vec<u32>, u64)>> = const { RefCell::new(None) };
-    }
-
-    pub(super) fn record(micros: u32, bytes: usize) {
-        STATE.with(|state| {
-            let mut state = state.borrow_mut();
-            let (started, samples, total) =
-                state.get_or_insert_with(|| (Instant::now(), Vec::new(), 0));
-            samples.push(micros);
-            *total += bytes as u64;
-            if started.elapsed().as_millis() < 1000 {
-                return;
-            }
-            samples.sort_unstable();
-            let at =
-                |percent: usize| samples[(samples.len() * percent / 100).min(samples.len() - 1)];
-            crate::log_line(&format!(
-                "[ime] calls={} p50={}us p90={}us max={}us bytes={}",
-                samples.len(),
-                at(50),
-                at(90),
-                samples[samples.len() - 1],
-                *total
-            ));
-            *started = Instant::now();
-            samples.clear();
-            *total = 0;
-        });
-    }
-}
-
-/// One frame's work: apply the retired windows, push the input method's context,
-/// then the frame itself.
+/// 一帧的活：应用退役的窗口，推一遍输入法上下文，再画这一帧。
 fn tick_platform(platform: &Rc<OhosPlatform>) {
     // 帧必须在这把锁里画完：宿主正拿着它去释放已经退役的窗口。拿到锁的第一件事是应用
     // 退役表，这样接下来这一帧不会画到一个宿主已经释放的窗口上。
@@ -798,15 +692,7 @@ fn tick_platform(platform: &Rc<OhosPlatform>) {
     if inputmethod::take_context_request() {
         inputmethod::forget_context();
     }
-    let probe_started = std::time::Instant::now();
-    let ime_context = platform.ime_context();
-    ime_probe::record(
-        probe_started.elapsed().as_micros() as u32,
-        ime_context
-            .as_ref()
-            .map_or(0, |context| context.left.len() + context.right.len()),
-    );
-    if let Some(context) = ime_context {
+    if let Some(context) = platform.ime_context() {
         inputmethod::update_context(
             context.left,
             context.right,
@@ -815,8 +701,7 @@ fn tick_platform(platform: &Rc<OhosPlatform>) {
             context.cursor,
         );
     }
-    // The input method binds to a window only while that window holds focus, so a
-    // request made while another window was focused is replayed here once it does.
+    // 输入法只在窗口有焦点时绑定，所以焦点在别处时提的请求在这里重放。
     inputmethod::apply(platform.focused_surface().as_deref());
     frame_probe::note_part(frame_probe::Part::Ime, ime_started.elapsed());
     let tick_started = Instant::now();
@@ -825,19 +710,16 @@ fn tick_platform(platform: &Rc<OhosPlatform>) {
     drop(gate);
 }
 
-/// The application wants the process to end. Recorded rather than sent: the host
-/// may only be told once the work the announcement came from has drained.
+/// 应用要结束进程。这里只记下，不直接告诉宿主：发起它的那件活排干净之后才能说。
 pub(crate) fn request_quit() {
     QUIT_REQUESTED.store(true, Ordering::SeqCst);
     platform_queue().wake();
 }
 
-/// A frame was asked for. Requests coalesce: the first one wakes the loop and the
-/// loop draws once for all of them.
+/// 有人要一帧。请求会合并：第一条唤醒循环，循环为它们全部只画一次。
 ///
 /// 已经记下的请求不再叫第二次：画一帧时 `request_frames` 会再请求下一帧，若每次都
-/// 唤醒，`take()` 见的永远是「有请求待处理」，循环变成空转。拖拽时实测一秒空转
-/// 六千多轮。
+/// 唤醒，`take()` 见的永远是「有请求待处理」，循环变成空转。
 pub(crate) fn want_tick() {
     if TICK_WANTED.swap(true, Ordering::SeqCst) {
         return;

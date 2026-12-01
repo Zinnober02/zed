@@ -1,23 +1,7 @@
-//! OHOS file access for picked documents.
+//! 鸿蒙上对已选文件与目录的访问。
 //!
-//! The document picker hands back `file://docs` URIs and descriptors rather than
-//! ordinary paths, and the HAP sandbox cannot open those paths directly, so
-//! paths that come out of the picker are tagged:
-//!
-//! * `dir:<uri>`  - a picked directory, listed through the host.
-//! * `file:<uri>` - a file inside a picked directory, opened by URI.
-//! * `fd:<fd>`    - a file the host already opened for the picker.
-//!
-//! `OhosFs` decodes those tags and delegates everything else to the real
-//! filesystem. The host entry points are injected at startup so this crate does
-//! not depend on the platform backend. They are asynchronous because the host
-//! bridge enters the ArkUI JavaScript VM, which only the UI thread may do.
-//!
-//! Zed's worktree keeps relative paths and rebuilds absolute ones with
-//! `root.join(relative)`, so a file under a picked directory arrives as
-//! `dir:<root uri>/<name>` rather than the tagged path `read_dir` produced.
-//! The listing therefore records what it learned in `picked`, keyed by the same
-//! joined path, and later lookups resolve through that map.
+//! 选中的文件以 `fd:<fd>` 的形式进来，经启动时注入的宿主入口读写；其余的路径交给真实的
+//! 文件系统。
 
 use std::{
     collections::HashMap,
@@ -40,8 +24,6 @@ use crate::{
     Watcher,
 };
 
-const DIR_PREFIX: &str = "dir:";
-const FILE_PREFIX: &str = "file:";
 const FD_PREFIX: &str = "fd:";
 
 /// Host entry points the wrapper needs, registered by the OHOS entry point.
@@ -85,24 +67,8 @@ fn bridge() -> Result<&'static OhosFsBridge> {
         .ok_or_else(|| anyhow!("the OHOS filesystem bridge is not installed"))
 }
 
-fn tagged<'a>(path: &'a Path, prefix: &str) -> Option<&'a str> {
-    path.to_str()?.strip_prefix(prefix)
-}
-
-fn directory_uri(path: &Path) -> Option<&str> {
-    tagged(path, DIR_PREFIX)
-}
-
-fn file_uri(path: &Path) -> Option<&str> {
-    tagged(path, FILE_PREFIX)
-}
-
 fn descriptor(path: &Path) -> Option<i32> {
-    tagged(path, FD_PREFIX)?.parse().ok()
-}
-
-fn is_tagged_file(path: &Path) -> bool {
-    file_uri(path).is_some() || descriptor(path).is_some()
+    path.to_str()?.strip_prefix(FD_PREFIX)?.parse().ok()
 }
 
 fn picked_metadata(is_dir: bool) -> Metadata {
@@ -165,22 +131,16 @@ impl OhosFs {
 
     /// Whether the path names something behind the picker.
     fn is_picked(&self, path: &Path) -> bool {
-        directory_uri(path).is_some()
-            || is_tagged_file(path)
-            || self.picked.lock().unwrap().contains_key(path)
+        descriptor(path).is_some() || self.picked.lock().unwrap().contains_key(path)
     }
 
     fn picked_entry(&self, path: &Path) -> Option<PickedEntry> {
         self.picked.lock().unwrap().get(path).cloned()
     }
 
-    /// The URI to hand the host for a picked path. A listed entry knows its own
-    /// URI; a `dir:` root is its own URI.
+    /// The URI to hand the host for a picked path: the one its listing recorded.
     fn picked_uri(&self, path: &Path) -> Option<String> {
-        if let Some(entry) = self.picked_entry(path) {
-            return Some(entry.uri);
-        }
-        directory_uri(path).map(str::to_string)
+        self.picked_entry(path).map(|entry| entry.uri)
     }
 
     async fn read_picked(&self, path: &Path) -> Result<Vec<u8>> {
@@ -366,11 +326,8 @@ impl Fs for OhosFs {
         if let Some(entry) = self.picked_entry(path) {
             return !entry.is_dir;
         }
-        if is_tagged_file(path) {
+        if descriptor(path).is_some() {
             return true;
-        }
-        if directory_uri(path).is_some() {
-            return false;
         }
         self.inner.is_file(path).await
     }
@@ -379,10 +336,7 @@ impl Fs for OhosFs {
         if let Some(entry) = self.picked_entry(path) {
             return entry.is_dir;
         }
-        if directory_uri(path).is_some() {
-            return true;
-        }
-        if is_tagged_file(path) {
+        if descriptor(path).is_some() {
             return false;
         }
         self.inner.is_dir(path).await
@@ -392,17 +346,14 @@ impl Fs for OhosFs {
         if let Some(entry) = self.picked_entry(path) {
             return Ok(Some(picked_metadata(entry.is_dir)));
         }
-        if directory_uri(path).is_some() {
-            return Ok(Some(picked_metadata(true)));
-        }
-        if is_tagged_file(path) {
+        if descriptor(path).is_some() {
             return Ok(Some(picked_metadata(false)));
         }
         self.inner.metadata(path).await
     }
 
     async fn is_symlink(&self, path: &Path) -> Result<bool> {
-        if self.is_picked(path) || directory_uri(path).is_some() || is_tagged_file(path) {
+        if self.is_picked(path) {
             return Ok(false);
         }
         self.inner.is_symlink(path).await
@@ -421,7 +372,7 @@ impl Fs for OhosFs {
     }
 
     fn path_exists(&self, path: &Path) -> bool {
-        if self.is_picked(path) || directory_uri(path).is_some() || is_tagged_file(path) {
+        if self.is_picked(path) {
             return true;
         }
         self.inner.path_exists(path)

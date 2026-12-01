@@ -6,7 +6,6 @@
 //! surface. The shared platform receives the surface, Zed builds its application on it,
 //! and the host drives the frames.
 
-mod host_abi;
 mod napi;
 
 use std::ffi::{CStr, c_char, c_void};
@@ -243,10 +242,10 @@ pub unsafe fn ohos_gpui_app_main(
         for dir in [".cache", ".local/state", ".cache/tmp"] {
             let path = sandbox.join(dir);
             if let Err(error) = std::fs::create_dir_all(&path) {
-                let message = format!("[zed_ohos] could not create {}: {error}\n", path.display());
-                if let Ok(text) = std::ffi::CString::new(message) {
-                    log(text.as_ptr());
-                }
+                host_log(
+                    log,
+                    &format!("[zed_ohos] could not create {}: {error}", path.display()),
+                );
             }
         }
         // The terminal backend falls back to the passwd database for the shell, which holds

@@ -96,7 +96,6 @@ pub(crate) fn pre_ime(
     }
     if is_modifier_key(code) {
         input_queue::submit(
-            window_id,
             generation,
             input_queue::Input::Modifiers {
                 window_id: window_id.to_string(),
@@ -140,7 +139,6 @@ pub(crate) fn pre_ime(
         let text_fallback =
             !modifiers.control && !modifiers.alt && !modifiers.platform && is_decimal_digit(code);
         input_queue::submit(
-            window_id,
             generation,
             input_queue::Input::Key {
                 window_id: window_id.to_string(),
@@ -226,7 +224,6 @@ pub(crate) fn post_ime(window_id: &str, action: i32, code: i32, generation: u64)
         }
     }
     input_queue::submit(
-        window_id,
         generation,
         input_queue::Input::Key {
             window_id: window_id.to_string(),

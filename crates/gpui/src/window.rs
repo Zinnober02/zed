@@ -1289,7 +1289,6 @@ pub struct Window {
     pub(crate) visibility_observers:
         SingleSubscriberSet<Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
     hovered: Rc<Cell<bool>>,
-    #[cfg(target_env = "ohos")]
     virtual_keyboard_dismissed_by_user: bool,
     pub(crate) needs_present: Rc<Cell<bool>>,
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
@@ -2235,33 +2234,35 @@ impl Window {
         platform_window.on_active_status_change(Box::new({
             let cx = cx.to_async();
             move |active| {
-                let apply = |handle: &mut AnyWindowHandle, cx: &mut crate::AsyncApp, active: bool| {
-                    handle
-                        .update(cx, |_, window, cx| {
-                            window.active.set(active);
-                            window.modifiers = window.platform_window.modifiers();
-                            window.capslock = window.platform_window.capslock();
-                            window
-                                .activation_observers
-                                .clone()
-                                .retain(|callback| callback(window, cx));
+                let apply =
+                    |handle: &mut AnyWindowHandle, cx: &mut crate::AsyncApp, active: bool| {
+                        handle
+                            .update(cx, |_, window, cx| {
+                                window.active.set(active);
+                                window.modifiers = window.platform_window.modifiers();
+                                window.capslock = window.platform_window.capslock();
+                                window
+                                    .activation_observers
+                                    .clone()
+                                    .retain(|callback| callback(window, cx));
 
-                            window.bounds_changed(cx);
-                            #[cfg(target_env = "ohos")]
-                            window.update_virtual_keyboard_visibility(cx);
-                            window.refresh();
+                                window.bounds_changed(cx);
+                                window.update_virtual_keyboard_visibility(cx);
+                                window.refresh();
 
-                            SystemWindowTabController::update_last_active(cx, window.handle.id);
-                        })
-                        .log_err();
-                };
+                                SystemWindowTabController::update_last_active(cx, window.handle.id);
+                            })
+                            .log_err();
+                    };
+                // The closure runs more than once, so it clones instead of
+                // moving the captured handles out.
+                let mut cx = cx.clone();
+                let mut handle = handle.clone();
                 // OHOS reports activation from inside the frame loop, where the
                 // app is still borrowed, so this update has to be deferred for
                 // the same reason the appearance callback above is.
                 #[cfg(target_env = "ohos")]
                 {
-                    let mut cx = cx.clone();
-                    let mut handle = handle.clone();
                     let executor = cx.foreground_executor().clone();
                     executor
                         .spawn(async move {
@@ -2273,7 +2274,6 @@ impl Window {
                 apply(&mut handle, &mut cx, active);
             }
         }));
-        #[cfg(target_env = "ohos")]
         platform_window.on_virtual_keyboard_hidden_by_user(Box::new({
             let mut cx = cx.to_async();
             move || {
@@ -2521,7 +2521,6 @@ impl Window {
             visibility,
             visibility_observers: SingleSubscriberSet::new(),
             hovered,
-            #[cfg(target_env = "ohos")]
             virtual_keyboard_dismissed_by_user: false,
             needs_present,
             scene_animation_interval,
@@ -2808,18 +2807,10 @@ impl Window {
             return;
         }
 
-        #[cfg(target_env = "ohos")]
-        {
-            self.virtual_keyboard_dismissed_by_user = false;
+        self.virtual_keyboard_dismissed_by_user = false;
 
-            if self.focus == Some(handle.id) {
-                self.update_virtual_keyboard_visibility(cx);
-                return;
-            }
-        }
-
-        #[cfg(not(target_env = "ohos"))]
         if self.focus == Some(handle.id) {
+            self.update_virtual_keyboard_visibility(cx);
             return;
         }
 
@@ -2845,12 +2836,12 @@ impl Window {
         }
         self.focus = None;
         self.sync_native_view_focus();
-        #[cfg(target_env = "ohos")]
-        self.update_virtual_keyboard_visibility_for_current_state();
+        self.update_virtual_keyboard_visibility(cx);
         self.refresh();
     }
 
-    #[cfg(target_env = "ohos")]
+    /// Tells the platform whether the virtual keyboard should be up. The
+    /// platform decides what to do with it; most have no virtual keyboard.
     fn update_virtual_keyboard_visibility(&mut self, cx: &mut App) {
         let has_text_input_focus =
             self.platform_window
@@ -2864,14 +2855,6 @@ impl Window {
             && self.focus.is_some()
             && has_text_input_focus
             && !self.virtual_keyboard_dismissed_by_user;
-        self.platform_window
-            .set_virtual_keyboard_visible(should_show, self.focus_generation);
-    }
-
-    #[cfg(target_env = "ohos")]
-    fn update_virtual_keyboard_visibility_for_current_state(&mut self) {
-        let should_show =
-            self.active.get() && self.focus.is_some() && !self.virtual_keyboard_dismissed_by_user;
         self.platform_window
             .set_virtual_keyboard_visible(should_show, self.focus_generation);
     }
@@ -4007,7 +3990,6 @@ impl Window {
         {
             let accepts_text_input = input_handler.accepts_text_input(self, cx);
             self.platform_window.set_input_handler(input_handler);
-            #[cfg(target_env = "ohos")]
             self.update_virtual_keyboard_visibility(cx);
             self.focus.filter(|_| accepts_text_input)
         } else {

@@ -555,8 +555,7 @@ pub struct VkRenderer {
     render_finished: Vec<u64>,
     in_flight: Vec<u64>,
     frame: usize,
-    /// One staging buffer per frame slot, grown as needed. Recreating these per
-    /// upload used to leak a buffer and its memory every frame.
+    /// One staging buffer per frame slot, grown as needed.
     staging: Vec<(u64, u64, *mut u8, u64)>,
     fns: DeviceFns,
     gpa: PFN_vkGetInstanceProcAddr,
@@ -2064,8 +2063,8 @@ type PFN_vkCmdSetViewport = unsafe extern "C" fn(*mut c_void, u32, u32, *const V
 type PFN_vkCmdSetScissor = unsafe extern "C" fn(*mut c_void, u32, u32, *const VkRect2D);
 
 /// Vertex layout shared with the shader; never read back on the CPU.
+#[repr(C)]
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub struct GlyphVertex {
     pub x: f32,
     pub y: f32,
@@ -2079,8 +2078,8 @@ pub struct GlyphVertex {
 
 /// Rounded-rectangle vertex: NDC position, local offset and half extents in device
 /// pixels, per-corner radii, border width and both colours.
+#[repr(C)]
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub struct QuadVertex {
     pub x: f32,
     pub y: f32,
@@ -2132,8 +2131,8 @@ pub struct DrawBatch {
 /// A tile is a rectangle, so six of these make it; the curves themselves live in a
 /// storage buffer, because a tile can list many and the fragment shader indexes
 /// them per pixel.
+#[repr(C)]
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub struct PathVertex {
     pub x: f32,
     pub y: f32,
@@ -2152,8 +2151,8 @@ pub struct PathVertex {
 }
 
 /// One monotone quadratic piece of a path, as the fragment shader reads it.
+#[repr(C)]
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub struct PathCurveVertex {
     pub p0: [f32; 2],
     pub p1: [f32; 2],
@@ -2169,9 +2168,11 @@ struct PathPipeline {
     #[allow(dead_code)]
     pipeline_layout: u64,
     pipeline: u64,
-    /// The curve buffer's binding. Held so the set stays alive; the frame writes
-    /// through `curve_mapped` instead of rebinding it.
-    #[allow(dead_code)]
+    /// The pool the curve buffer's descriptor set comes from; freeing the pool frees
+    /// the set with it.
+    descriptor_pool: u64,
+    /// The curve buffer's binding. The frame writes through `curve_mapped` instead of
+    /// rebinding it.
     descriptor_set: u64,
     vertex_buffer: u64,
     #[allow(dead_code)]
@@ -2180,9 +2181,7 @@ struct PathPipeline {
     vertex_size: u64,
     /// One slice per frame in flight, so a frame still on the GPU keeps the curves
     /// it was recorded with.
-    #[allow(dead_code)]
     curve_buffer: u64,
-    #[allow(dead_code)]
     curve_memory: u64,
     curve_mapped: *mut u8,
     curve_size: u64,
@@ -2203,7 +2202,6 @@ struct QuadPipeline {
 
 /// Owns the descriptor set, image view and sampler; the handles are held to keep the
 /// Vulkan objects alive, not read back.
-#[allow(dead_code)]
 struct TextPipeline {
     descriptor_set_layout: u64,
     descriptor_pool: u64,
@@ -2403,7 +2401,17 @@ impl QuadPipeline {
 }
 
 impl PathPipeline {
+    /// Releases what this pipeline owns, children before their parents.
     fn destroy(&mut self, renderer: &VkRenderer) {
+        if self.descriptor_pool != 0 {
+            if let Some(destroy) =
+                renderer.try_dev_proc::<PFN_vkDestroyDescriptorPool>("vkDestroyDescriptorPool")
+            {
+                unsafe { destroy(renderer.device, self.descriptor_pool, std::ptr::null()) };
+            }
+            self.descriptor_pool = 0;
+            self.descriptor_set = 0;
+        }
         if self.pipeline != 0 {
             if let Some(destroy) =
                 renderer.try_dev_proc::<PFN_vkDestroyPipeline>("vkDestroyPipeline")
@@ -2422,6 +2430,10 @@ impl PathPipeline {
         }
         renderer.release_buffer(&mut self.vertex_buffer, &mut self.vertex_memory);
         self.vertex_mapped = std::ptr::null_mut();
+        // An atlas rebuild or a frame might still be reading the curves, but the
+        // device is idle by the time this runs.
+        renderer.release_buffer(&mut self.curve_buffer, &mut self.curve_memory);
+        self.curve_mapped = std::ptr::null_mut();
     }
 }
 /// Decode SPIR-V words without assuming the byte array is 4-byte aligned (debug builds
@@ -3298,6 +3310,7 @@ impl VkRenderer {
         self.paths = Some(PathPipeline {
             pipeline_layout,
             pipeline,
+            descriptor_pool,
             descriptor_set,
             vertex_buffer,
             vertex_memory,
@@ -3816,6 +3829,16 @@ impl VkRenderer {
                                 &pipeline.vertex_buffer,
                                 &(frame as u64 * (pipeline.vertex_size / FRAMES_IN_FLIGHT as u64)),
                             );
+                            bind_sets(
+                                self.command_buffer,
+                                BIND_POINT_GRAPHICS,
+                                pipeline.pipeline_layout,
+                                0,
+                                1,
+                                &pipeline.descriptor_set,
+                                0,
+                                std::ptr::null(),
+                            );
                         }
                         DrawPipeline::Glyphs => {
                             let pipeline = self.text.as_ref().expect("text pipeline");
@@ -3927,8 +3950,7 @@ impl VkRenderer {
             anyhow::bail!("vkQueuePresentKHR failed: {pr}");
         }
         let after_present = std::time::Instant::now();
-        // 这一帧的六段并进 `[frame]` 行。以前它们只在每 60 帧一次的那条日志里，而
-        // hilog 缓冲留不住这么久：拖完之后再去看，行已经被冲掉了。
+        // 这一帧的六段并进 `[frame]` 行，与 `draw` 落在同一秒内，可以直接相减。
         super::frame_probe::note_vk_frame(
             after_acquire.duration_since(start),
             after_fence.duration_since(after_acquire),

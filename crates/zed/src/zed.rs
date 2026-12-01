@@ -2063,36 +2063,26 @@ fn init_cursor_hide_mode(cx: &mut App) {
 }
 
 fn init_app_appearance(cx: &mut App) {
-    // Force the native window chrome (border + titlebar) to match the selected theme.
-    // `System` follows the OS (no override); any other theme forces its appearance, so a
-    // dark theme doesn't render a light window border when the system is in light mode.
+    // 让系统画的窗口边框与标题栏跟上主题：`System` 跟随系统、不做覆盖，其余主题把自己
+    // 的明暗报上去，否则系统是亮色时深色主题会配上一圈亮边框。鸿蒙由系统按应用报的明暗
+    // 画窗口按钮，跟随系统会让亮色模式下的深色主题配上深色按钮，所以那里始终报屏幕上
+    // 实际的明暗。
     let apply = |cx: &mut App| {
-        // OHOS lets the system draw the window buttons and asks it to adapt them to
-        // an appearance. Following the OS there means a dark theme picked for light
-        // mode gets dark buttons on a dark title bar, so report the appearance that
-        // is actually on screen whichever mode selected it.
-        #[cfg(target_env = "ohos")]
-        let appearance = Some(match cx.theme().appearance() {
+        let follows_system = matches!(
+            ThemeSettings::get_global(cx).theme.mode(),
+            Some(theme_settings::ThemeAppearanceMode::System)
+        ) && !cfg!(target_env = "ohos");
+        let appearance = (!follows_system).then(|| match cx.theme().appearance() {
             theme::Appearance::Light => gpui::WindowAppearance::Light,
             theme::Appearance::Dark => gpui::WindowAppearance::Dark,
         });
-        #[cfg(not(target_env = "ohos"))]
-        let appearance = match ThemeSettings::get_global(cx).theme.mode() {
-            Some(theme_settings::ThemeAppearanceMode::System) => None,
-            _ => Some(match cx.theme().appearance() {
-                theme::Appearance::Light => gpui::WindowAppearance::Light,
-                theme::Appearance::Dark => gpui::WindowAppearance::Dark,
-            }),
-        };
         cx.set_window_appearance(appearance);
     };
     apply(cx);
-    // On OHOS a theme change can also arrive from the system switching light and
-    // dark, which a settings observer alone would miss.
+    // 鸿蒙上系统切换明暗同样会改主题，只看设置变化会漏掉这种。
+    cx.observe_global::<SettingsStore>(apply).detach();
     #[cfg(target_env = "ohos")]
     cx.observe_global::<theme::GlobalTheme>(apply).detach();
-    #[cfg(not(target_env = "ohos"))]
-    cx.observe_global::<SettingsStore>(apply).detach();
 }
 
 #[derive(Copy, Clone, Debug, settings::RegisterSetting)]

@@ -3,8 +3,7 @@
     clippy::useless_conversion, // not useless on all platforms
     clippy::match_overlapping_arm, // cumbersome to avoid when using inclusive ranges
     clippy::borrow_deref_ref, // avoid infinite loop in Borrow impl
-    dead_code, // TODO
-    deprecated // ControlLen::max_value() predates the MAX constant
+    dead_code // TODO
 )]
 
 use std::alloc::{self, Layout};
@@ -220,7 +219,7 @@ impl Drop for AncillaryBuf {
 }
 impl AncillaryBuf {
     pub const MAX_STACK_CAPACITY: usize = 256;
-    pub const MAX_CAPACITY: usize = ControlLen::max_value() as usize;
+    pub const MAX_CAPACITY: usize = ControlLen::MAX as usize;
     pub fn with_capacity(bytes: usize) -> Self {
         Self {
             capacity: bytes as ControlLen,
@@ -252,7 +251,7 @@ impl AncillaryBuf {
             // FIXME This should ideally be a constant, but it's not really a
             //  problem. (libc doesn't have a const_fn feature, probably
             //  because old compilers wouldn't be able to even parse it.
-            let max_fds = (c_uint::max_value() - CMSG_SPACE(0)) as usize / mem::size_of::<RawFd>();
+            let max_fds = (c_uint::MAX - CMSG_SPACE(0)) as usize / mem::size_of::<RawFd>();
             if num_fds == 0 {
                 Self::with_capacity(0)
             } else if num_fds <= max_fds {
@@ -368,7 +367,7 @@ impl<'a> FdSlice<'a> {
     }
 
     /// Returns an iterator over the elements of this [`FdSlice`]
-    pub fn iter(&self) -> FdSliceIterator {
+    pub fn iter(&self) -> FdSliceIterator<'_> {
         (&self).into_iter()
     }
 }
@@ -541,7 +540,7 @@ pub fn recv_ancillary<'ancillary_buf>(
                 let msg = "ancillary buffer is not properly aligned";
                 return Err(io::Error::new(ErrorKind::InvalidInput, msg));
             }
-            if ancillary_buf.len() > ControlLen::max_value() as usize {
+            if ancillary_buf.len() > ControlLen::MAX as usize {
                 let msg = "ancillary buffer is too big";
                 return Err(io::Error::new(ErrorKind::InvalidInput, msg));
             }

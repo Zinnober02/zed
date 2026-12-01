@@ -30,8 +30,6 @@ pub(crate) enum ImeCommand {
     Enter,
     /// 更新预上屏。
     Preview { text: String, start: i32, end: i32 },
-    /// 结束预上屏，不提交也不删除。
-    ClearPreview,
     /// 光标往某个方向移动。
     MoveCursor(i32),
 }
@@ -78,11 +76,8 @@ impl ImeSession {
 /// Frames left before the next attempt, so a refusal is not retried on every frame.
 static RETRY_IN: AtomicU32 = AtomicU32::new(0);
 const RETRY_FRAMES: u32 = 30;
-/// 光标两侧的文本与它的位置，一次更新、同属一版。
-///
-/// 拉取型回调可能跑在输入法线程上，而文档只在平台线程上改，所以它们只能读这份由平台
-/// 线程在每次文本、光标或选区变化后写下的快照。`cursor_index` 与 `anchor_index` 都以
-/// UTF-16 计，坐标基于 `left + right`，文本与两个索引必须同源。
+/// 光标两侧的文本与它的位置，一次更新、同属一版。拉取型回调可能跑在输入法线程上，所以
+/// 只读这份快照；两个索引以 UTF-16 计，坐标基于 `left + right`。
 #[derive(Default)]
 struct TextAroundCursor {
     left: String,
@@ -778,7 +773,6 @@ fn push(command: ImeCommand) {
     // 输入法交下了编辑动作，它对那个键的答复到此为止。
     super::key_router::note_ime_responded();
     super::input_queue::submit(
-        owner().unwrap_or_default(),
         super::input_queue::generation(),
         super::input_queue::Input::Ime { command },
     );
@@ -792,7 +786,6 @@ fn push_text(text: String) {
     super::key_router::note_ime_responded();
     PREVIEW.lock().unwrap().clear();
     super::input_queue::submit(
-        owner().unwrap_or_default(),
         super::input_queue::generation(),
         super::input_queue::Input::Text {
             window_id: owner().unwrap_or_default(),
@@ -819,7 +812,6 @@ fn end_session() -> u64 {
         && !composing.is_empty()
     {
         super::input_queue::submit(
-            owner.clone(),
             generation,
             super::input_queue::Input::ImeFor {
                 window_id: owner,
@@ -914,28 +906,4 @@ fn log_notify_failure(code: i32, length: usize, caret: usize, window_start: usiz
     crate::log_line(&format!(
         "input method rejected the context update: code={code} length={length} caret={caret} window_start={window_start}"
     ));
-}
-
-pub fn commit_text(text: &str) {
-    push(ImeCommand::Commit(text.to_string()));
-}
-
-pub fn delete_backward(length: usize) {
-    push(ImeCommand::Backspace(length.max(1)));
-}
-
-pub fn delete_forward(length: usize) {
-    push(ImeCommand::DeleteForward(length.max(1)));
-}
-
-pub fn preview_text(text: &str) {
-    push(ImeCommand::Preview {
-        text: text.to_string(),
-        start: -1,
-        end: -1,
-    });
-}
-
-pub fn finish_preview() {
-    push(ImeCommand::ClearPreview);
 }

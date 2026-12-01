@@ -437,9 +437,8 @@ pub fn run() {
     }
 
     let fs: Arc<dyn Fs> = RealFs::new(git_binary_path, app.background_executor());
-    // Documents the picker returns are tagged `dir:`/`file:` paths the sandbox
-    // cannot open; route those through the host and the rest to the real
-    // filesystem.
+    // Picked documents come back as descriptors the sandbox cannot open by path;
+    // the wrapper routes those through the host and the rest to the real filesystem.
     #[cfg(target_env = "ohos")]
     let fs: Arc<dyn Fs> = Arc::new(fs::OhosFs::new(fs));
     let (user_keymap_file_rx, user_keymap_watcher) = watch_config_file(
@@ -450,16 +449,17 @@ pub fn run() {
 
     let (shell_env_loaded_tx, shell_env_loaded_rx) = oneshot::channel();
     if !stdout_is_a_pty() {
+        // OHOS has no login shell to capture: the capture runs the Zed binary
+        // through an interactive shell, neither of which exists in the sandbox.
+        #[cfg(all(unix, not(target_env = "ohos")))]
         app.background_executor()
             .spawn(async {
-                // OHOS has no login shell to capture: the capture runs the
-                // Zed binary through an interactive shell, neither of which
-                // exists in the sandbox, so it only fails and logs noise.
-                #[cfg(all(unix, not(target_env = "ohos")))]
                 util::load_login_shell_environment().await.log_err();
                 shell_env_loaded_tx.send(()).ok();
             })
             .detach();
+        #[cfg(any(not(unix), target_env = "ohos"))]
+        shell_env_loaded_tx.send(()).ok();
     } else {
         drop(shell_env_loaded_tx)
     }
@@ -487,7 +487,7 @@ pub fn run() {
         }
     });
 
-    app.run(move |cx| {
+    let launch = move |cx: &mut gpui::App| {
         cx.set_global(app_db);
         let db_trusted_paths = match workspace::WorkspaceDb::global(cx).fetch_trusted_worktrees() {
             Ok(trusted_paths) => trusted_paths,
@@ -1015,7 +1015,11 @@ pub fn run() {
             }
         })
         .detach();
-    });
+    };
+    // 鸿蒙的 run loop 由宿主驱动，`Application::run` 返回之后应用还得活着，
+    // 所以句柄要交给平台保存，由平台在线程退出时释放。
+    let handle = app.run_embedded(launch);
+    gpui_platform::retain_application(handle);
 }
 
 const STARTUP_RESTORE_WAIT: Duration = Duration::from_secs(5);

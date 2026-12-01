@@ -19,7 +19,7 @@ mod test;
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 mod visual_test;
 
-// OHOS reports target_os = "linux" but has no X11/scap, so exclude it here.
+// scap pulls X11, which OHOS does not have.
 #[cfg(all(
     feature = "screen-capture",
     any(target_os = "windows", target_os = "linux", target_os = "freebsd"),
@@ -33,13 +33,17 @@ pub mod scap_screen_capture;
     not(target_env = "ohos"),
 ))]
 pub(crate) type PlatformScreenCaptureFrame = scap::frame::Frame;
-// OHOS has no screen-capture backend; keep the type defined so the rest of
-// the crate still compiles with the feature enabled.
-#[cfg(any(not(feature = "screen-capture"), target_env = "ohos"))]
-pub(crate) type PlatformScreenCaptureFrame = ();
 #[cfg(all(target_os = "macos", feature = "screen-capture"))]
 pub(crate) type PlatformScreenCaptureFrame =
     objc2_core_foundation::CFRetained<objc2_core_video::CVImageBuffer>;
+/// Configurations without a capture backend still need the type to exist: the
+/// feature reaches this crate from callers that do not know the target.
+#[cfg(not(all(
+    feature = "screen-capture",
+    not(target_env = "ohos"),
+    any(target_os = "windows", target_os = "linux", target_os = "macos"),
+)))]
+pub(crate) type PlatformScreenCaptureFrame = ();
 
 use crate::{
     Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds, Corners,
@@ -1367,14 +1371,16 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// transitions are reported; the callback runs on the main thread outside
     /// of any window update.
     fn on_visibility_change(&self, callback: Box<dyn FnMut(WindowVisibility)>);
-    #[cfg(target_env = "ohos")]
+    /// Registers the callback invoked when the user dismisses the virtual
+    /// keyboard themselves. Platforms without a virtual keyboard ignore it.
     fn on_virtual_keyboard_hidden_by_user(&self, _callback: Box<dyn FnMut()>) {}
-    /// 输入法的可见请求，带着这次请求所属的焦点代数。
+    /// Asks for the virtual keyboard to be shown or hidden.
     ///
-    /// 代数标识「哪一个输入目标」：同一个目标重复聚焦不改变它，真正换到另一个目标
-    /// 才会加一。没有它就无法区分「重复通知」与「换了标签页」，而后者必须解绑旧的
-    /// 输入目标，否则它的候选窗会跟过去。
-    #[cfg(target_env = "ohos")]
+    /// `focus_generation` identifies the current input target: repeated focus on
+    /// the same target leaves it unchanged, and only a different target bumps it.
+    /// Without it a platform cannot tell a repeated notice from a different input
+    /// target, and the latter has to drop the old one or its candidate window
+    /// follows along.
     fn set_virtual_keyboard_visible(&self, _visible: bool, _focus_generation: u64) {}
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>);
     fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>);

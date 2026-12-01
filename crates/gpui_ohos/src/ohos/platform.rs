@@ -11,11 +11,11 @@ use anyhow::Result;
 use futures::channel::oneshot;
 
 use crate::{
-    Action, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle, ForegroundExecutor,
-    Keymap, Menu, MenuItem, Modifiers, OwnedMenu, PathPromptOptions, Platform, PlatformDisplay,
-    PlatformInput, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, PriorityQueueReceiver, Result as GpuiResult, RunnableVariant, Task,
-    ThermalState, WindowAppearance, WindowKind, WindowParams,
+    Action, AnyWindowHandle, ApplicationHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
+    ForegroundExecutor, Keymap, Menu, MenuItem, Modifiers, OwnedMenu, PathPromptOptions, Platform,
+    PlatformDisplay, PlatformInput, PlatformKeyboardLayout, PlatformKeyboardMapper,
+    PlatformTextSystem, PlatformWindow, PriorityQueueReceiver, Result as GpuiResult,
+    RunnableVariant, Task, ThermalState, WindowAppearance, WindowKind, WindowParams,
 };
 
 use super::dispatcher::OhosDispatcher;
@@ -112,6 +112,8 @@ pub(crate) struct OhosPlatform {
     theme_appearance: Cell<&'static str>,
     registry: WindowRegistry,
     pending_launch: RefCell<Option<Box<dyn 'static + FnOnce()>>>,
+    /// 应用在平台线程上的存活凭据，`run_embedded` 返回后靠它不被释放。
+    application: RefCell<Option<ApplicationHandle>>,
     menus: RefCell<Vec<OwnedMenu>>,
     app_menu_action: RefCell<Option<Box<dyn FnMut(&dyn Action)>>>,
     app_menu_will_open: RefCell<Option<Box<dyn FnMut()>>>,
@@ -134,26 +136,23 @@ pub(crate) struct OhosPlatform {
     /// Hover changes reported by the host, applied from the frame loop for the same
     /// reason as the focus change.
     pending_hover: RefCell<Vec<(String, bool)>>,
-    /// The size each surface last reported, applied once per tick.
+    /// 每个 surface 最近一次报的尺寸，一拍应用一次。
     ///
-    /// Rebuilding the swapchain blocks this thread until the GPU is idle, so the work
-    /// waits for the frame loop. Every surface keeps its own latest size: with one slot,
-    /// two windows resized within the same frame left only the second, and the host
-    /// reports a size only when it changes.
+    /// 重建交换链会阻塞到这个线程等 GPU 空闲，所以这件事等到帧循环里做。尺寸按 surface
+    /// 分开存：宿主只在变化时上报，共用一个槽位会让同一帧内改过尺寸的窗口只剩后一个。
     pending_surface_size: RefCell<HashMap<String, (u32, u32)>>,
-    /// Window rect in physical pixels, per surface: (x, y, width, height).
+    /// 窗口矩形（设备像素），按 surface 存：(x, y, width, height)。
     ///
-    /// The input method's candidate window is placed against the origin of the window
-    /// being typed into; a single value put it over whichever window reported last.
+    /// 输入法候选窗按正在输入的那个窗口的原点摆放，共用一份会落到最后上报的那个窗口上。
     window_rect: RefCell<HashMap<String, (f32, f32, f32, f32)>>,
     /// What the host reported before any window reported a rectangle of its own.
     primary_window_rect: Cell<(f32, f32, f32, f32)>,
     /// A heat level change reported by the host, applied from the frame loop.
     pending_thermal: Cell<bool>,
-    /// Heat level the host last reported, and who wants to know when it changes.
+    /// 宿主最近报的热档位，以及变化时的订阅者。
     ///
-    /// `thermal_state` returns it without asking the host: a synchronous call from
-    /// another thread would wait for a frame that may itself be waiting on the caller.
+    /// `thermal_state` 直接返回它，不再问宿主：从别的线程同步询问会等一帧，而那一帧可能
+    /// 正在等这个调用方。
     thermal: Cell<ThermalState>,
     on_thermal_change: RefCell<Option<Box<dyn FnMut()>>>,
 }
@@ -177,6 +176,7 @@ impl OhosPlatform {
             windows_opened: Cell::new(0),
             theme_appearance: Cell::new("system"),
             pending_launch: RefCell::new(None),
+            application: RefCell::new(None),
             menus: RefCell::new(Vec::new()),
             app_menu_action: RefCell::new(None),
             app_menu_will_open: RefCell::new(None),
@@ -298,9 +298,8 @@ impl OhosPlatform {
                 };
                 if let Some(rect) = parse_rect(&value) {
                     self.window_rect.borrow_mut().insert(id.clone(), rect);
-                    // The same size change also arrives as a window rectangle: remembering
-                    // it only for the caret's origin left a maximized window rendering at
-                    // its old size while the compositor stretched the picture.
+                    // 同一处尺寸变化也从窗口矩形过来，不能只把它记给候选窗定位用，否则
+                    // 最大化的窗口仍按旧尺寸绘制，而合成器把画面拉伸上去。
                     let (width, height) = (rect.2, rect.3);
                     if width > 0.0 && height > 0.0 {
                         let current = self
@@ -448,11 +447,10 @@ impl OhosPlatform {
         self.restore_folder.borrow_mut().take()
     }
 
-    /// Ask the host for the folder it restored, without waiting for the answer.
+    /// 向宿主索取它恢复的目录，不等答案。
     ///
-    /// The answer comes on the host's thread and the delivery wants the platform's
-    /// own, so the question is awaited on a background task; waiting here would block
-    /// the frame loop for as long as the host's thread takes.
+    /// 答案在宿主的线程上产生，交付却要平台线程，所以询问放在后台任务里等：在这里等会让
+    /// 帧循环停住，停多久取决于宿主那个线程。
     fn ask_restore_folder(&self) {
         let executor = self.background_executor.clone();
         executor
@@ -485,10 +483,10 @@ impl OhosPlatform {
         self.deliver_restore_folder();
     }
 
-    /// Hand the previous session's folder to the open listener once it exists.
+    /// 把上一次会话的目录交给打开监听器。
     ///
-    /// The host answers with the folder's sandbox path, and `OpenRequest::parse`
-    /// strips the `file://` scheme, so the URL carries that path unchanged.
+    /// 宿主答的是该目录的沙箱路径，`OpenRequest::parse` 会去掉 `file://` 前缀，所以 URL
+    /// 里原样放这条路径。
     fn deliver_restore_folder(&self) {
         let uri = match self.take_restore_folder() {
             Some(uri) => {
@@ -512,7 +510,7 @@ impl OhosPlatform {
         }
     }
 
-    /// Pick files/folders, returning the records the host answered with.
+    /// 选择文件或目录，返回宿主答的那些记录。
     ///
     /// 请求的载荷是 JSON：{"token": "p12", "files": bool, "directories": bool,
     /// "multiple": bool}。宿主把 token 原样放回它自己的答复里。
@@ -641,10 +639,9 @@ impl OhosPlatform {
                 let state = surface.borrow();
                 (state.width, state.height)
             })
-            .unwrap_or((2200, 1430));
+            .unwrap_or(super::display::DEFAULT_PANEL);
         while surfaces.len() <= index {
-            // Names are handed out once and never reused: a name that came back would
-            // meet whatever the tables still hold for the window that had it.
+            // 名字只发一次、从不重用：回来的名字会撞上表里仍然留着的那个窗口。
             let id = format!(
                 "gpui_surface_{}",
                 NEXT_SURFACE.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -769,6 +766,10 @@ impl OhosPlatform {
         if let Some(callback) = callback {
             callback();
         }
+    }
+
+    pub(crate) fn retain_application(&self, handle: ApplicationHandle) {
+        *self.application.borrow_mut() = Some(handle);
     }
 
     /// 放弃没人应答的选择，把等它的调用方放开。
@@ -933,10 +934,9 @@ impl OhosPlatform {
             .count()
     }
 
-    /// Ask the windows an id names whether they may close.
+    /// 问这个 id 下的窗口能不能关。
     ///
-    /// A window with no opinion allows it, so an unknown or already closed id
-    /// does not hold a window open for ever.
+    /// 没有意见的窗口一律放行，所以未知的、已经关掉的 id 不会一直把窗口留住。
     pub(crate) fn should_close_window(&self, id: &str) -> bool {
         // Not route_targets: that one skips windows already marked closed, and a window
         // whose surface has gone is exactly the one the application still needs to be
@@ -1058,10 +1058,9 @@ impl OhosPlatform {
         }
     }
 
-    /// Forward an IME command to the window being typed into.
+    /// 把输入法指令交给正在输入的那个窗口。
     ///
-    /// Every window getting it in turn sent text composed in another window's field
-    /// into the main window's editor; the active window is the one being typed into.
+    /// 交给每个窗口会把在别处输入的文字插进主窗口的编辑器，正在输入的就是那个活动的窗口。
     pub(crate) fn handle_ime(&self, command: super::inputmethod::ImeCommand) {
         let windows = self.windows();
         let active = windows.iter().find(|window| window.is_active());
@@ -1085,9 +1084,8 @@ impl OhosPlatform {
         window.handle_ime(&command);
     }
 
-    /// Forward a modifier-state change to the surface's window.
-    ///
-    /// 焦点丢失时的复位用空 id 调用，把复位之后的修饰键状态送到每个窗口。
+    /// 把修饰键状态的变化送给这个 surface 的窗口；焦点丢失时的复位用空 id 调用，把复位
+    /// 之后的状态送到每个窗口。
     pub(crate) fn dispatch_modifiers(&self, id: &str, modifiers: Modifiers) {
         for window in self.route_targets(id) {
             window.dispatch_input(PlatformInput::ModifiersChanged(
@@ -1159,8 +1157,7 @@ fn pick_token_id(token: &str) -> anyhow::Result<u64> {
         .map_err(|error| anyhow::anyhow!("token \"{token}\" names no picker: {error}"))
 }
 
-/// Surface names, handed out once and never reused: a name that came back would
-/// meet whatever the tables still hold for the window that had it.
+/// Surface 名字的来源。名字只发一次、从不重用：回来的名字会撞上表里仍然留着的那个窗口。
 static NEXT_SURFACE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
 /// How the host should open the window. Auxiliary windows belong to the window that
@@ -1179,10 +1176,8 @@ fn window_kind_name(kind: &WindowKind) -> &'static str {
     }
 }
 
-/// Payload for CREATE_WINDOW:
-/// {"id": string, "left": n, "top": n, "width": n, "height": n, "kind": string}.
-///
-/// 标题走已有的 SET_TITLE，能不能调整大小是窗口自己的属性。
+/// CREATE_WINDOW 的载荷，字段见 schema；标题走已有的 SET_TITLE，能不能调整大小是窗口
+/// 自己的属性。
 fn create_window_payload(
     id: &str,
     params: &WindowParams,
@@ -1342,10 +1337,8 @@ fn parse_picks(arg: &str) -> Option<(String, Vec<PickedItem>)> {
     Some((token.to_string(), items))
 }
 
-/// Turn one picker record into the handle GPUI passes around.
-///
-/// 一个绝对路径原样给出，否则退回 "fd:<fd>"：编辑器把不带前缀的相对路径当作相对位置，
-/// 遇到这样的值会拒绝信任整个工程。缺字段就是应答被改过，按错误返回。
+/// 把一条选择器记录变成 GPUI 传下去的那个句柄：绝对路径原样给出，否则退回 "fd:<fd>"，
+/// 因为不带前缀的相对路径会被编辑器当成相对位置并拒绝信任整个工程。
 fn picked_handle(item: &PickedItem) -> anyhow::Result<PathBuf> {
     match item {
         PickedItem::File { fd, path } => {
@@ -1392,15 +1385,9 @@ impl Platform for OhosPlatform {
     }
 
     fn quit(&self) {
-        // The application asks to quit when it has no windows left, and only the host can
-        // end it. Leaving this empty meant the process was only killed by the platform,
-        // so the shutdown that writes the session never ran. The windows dropped on the
-        // way out must not also ask the host to close themselves, which left white
-        // windows behind.
+        // 结束进程只能由宿主做，但也不能从这里直接告诉它：这次调用返回之后的收尾工作排在
+        // 同一个线程上，提前离开会把它丢掉，所以循环在队列空了之后才送出退出。
         super::window::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
-        // The host ends the process, but not from here: the shutdown work this returns
-        // into is queued on this same thread, and leaving before it drains loses it. The
-        // loop sends the quit once that queue is empty.
         super::request_quit();
     }
 
@@ -1429,7 +1416,7 @@ impl Platform for OhosPlatform {
                     let state = surface.borrow();
                     (state.width, state.height)
                 })
-                .unwrap_or((3120, 2080))
+                .unwrap_or(super::display::DEFAULT_PANEL)
         };
         vec![Rc::new(OhosDisplay::new(w, h, super::window::SCALE)) as Rc<dyn PlatformDisplay>]
     }
@@ -1456,8 +1443,7 @@ impl Platform for OhosPlatform {
     }
 
     fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
-        // Windows the application has already closed are left out: the session stores
-        // this list, and a closed window kept here came back on the next start.
+        // 已经关掉的窗口不列进来：会话存的就是这张表，留着它下次启动会又冒出来。
         Some(
             self.registry
                 .handles
@@ -1491,7 +1477,7 @@ impl Platform for OhosPlatform {
         // the host creates on demand, whose surface is filled in when the host reports it.
         let (id, surface) = self.surface_for_window(&options);
         let surface_valid = surface.borrow().valid;
-        let shared = WindowShared::new(id, surface, options, self.foreground_executor.clone());
+        let shared = WindowShared::new(id, surface, options);
         // The window holding the primary surface is the main one; nothing compares ids by
         // name.
         if self
@@ -1504,8 +1490,8 @@ impl Platform for OhosPlatform {
             shared.mark_primary();
         }
         self.registry.windows.borrow_mut().push(shared.clone());
-        // The theme was reported before this window existed and an op the host has no
-        // page for is dropped, so a window with a live surface is told again.
+        // 主题在窗口存在之前就报过一次，宿主对没有对应页面的操作直接丢掉，所以有 surface
+        // 的窗口要再告诉一次。
         if surface_valid {
             host::window_op_for(
                 shared.id(),

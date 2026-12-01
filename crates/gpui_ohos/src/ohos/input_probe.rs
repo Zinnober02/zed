@@ -1,14 +1,15 @@
 //! 输入到画面的后两段延迟：排队等平台线程，以及从平台线程接手到 present 返回。
 //!
 //! 宿主那侧量的是「设备采样 → 应用收到」，应用改不了；后两段属于我们自己，三段首尾
-//! 相接才是完整的耗时，缺任何一段都会把问题归错地方。
+//! 相接才是完整的耗时。两端读同一个时钟：CLOCK_MONOTONIC。
 //!
-//! 两端读同一个时钟：CLOCK_MONOTONIC。宿主的 steady_clock 在 OHOS 上就是它，设备侧
-//! 的时间戳来自 MMI，也用同一基准。基准不同源算出来是十几位数，这类样本丢掉并计数。
+//! 基准不同源算出来是十几位数，这类样本丢掉并计数。
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Instant;
+
+use super::probe::{self, Samples};
 
 /// 最近一条输入在设备侧发生的时刻。
 static LAST_DEVICE_NS: AtomicI64 = AtomicI64::new(0);
@@ -41,36 +42,29 @@ pub(crate) fn now_ns() -> i64 {
     now.seconds * 1_000_000_000 + now.nanos
 }
 
-fn micros(nanos: i64) -> i32 {
-    let value = nanos / 1000;
-    if value > i32::MAX as i64 {
-        i32::MAX
-    } else {
-        value as i32
-    }
-}
-
 struct Window {
     started: Instant,
     /// 投进队列到平台线程接手。它大说明事件在队列里等平台线程画完上一帧。
-    queue: Vec<i32>,
+    queue: Samples,
     /// 设备采样到 present 返回。上屏还要再等扫描出，应用侧看不见，只能另算。
-    present: Vec<i32>,
-    queue_max: i32,
-    present_max: i32,
+    present: Samples,
     /// 时刻算不出来（负值或零）的样本数。
     dropped: u32,
 }
 
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            queue: Samples::default(),
+            present: Samples::default(),
+            dropped: 0,
+        }
+    }
+}
+
 thread_local! {
-    static WINDOW: RefCell<Window> = RefCell::new(Window {
-        started: Instant::now(),
-        queue: Vec::new(),
-        present: Vec::new(),
-        queue_max: 0,
-        present_max: 0,
-        dropped: 0,
-    });
+    static WINDOW: RefCell<Window> = RefCell::new(Window::default());
 }
 
 /// 输入到了（宿主那边刚收到）。可以不在平台线程调用。
@@ -92,14 +86,8 @@ pub(crate) fn note_dispatch(arrival_ns: i64) {
         WINDOW.with(|window| window.borrow_mut().dropped += 1);
         return;
     }
-    let value = micros(wait);
-    WINDOW.with(|window| {
-        let mut window = window.borrow_mut();
-        if value > window.queue_max {
-            window.queue_max = value;
-        }
-        window.queue.push(value);
-    });
+    let micros = probe::micros_from_nanos(wait);
+    WINDOW.with(|window| window.borrow_mut().queue.push_micros(micros));
 }
 
 /// 一帧交出去了。只统计"这一帧之前确实有新输入"的情况，否则空闲帧会把分位冲淡。
@@ -116,24 +104,10 @@ pub(crate) fn note_present() {
         WINDOW.with(|window| window.borrow_mut().dropped += 1);
         return;
     }
-    let value = micros(age);
+    let micros = probe::micros_from_nanos(age);
     WINDOW.with(|window| {
-        let mut window = window.borrow_mut();
-        if value > window.present_max {
-            window.present_max = value;
-        }
-        window.present.push(value);
+        window.borrow_mut().present.push_micros(micros);
     });
-}
-
-/// 第 percent 分位。样本为空给 0。
-fn percentile(samples: &[i32], percent: usize) -> i32 {
-    if samples.is_empty() {
-        return 0;
-    }
-    let mut sorted = samples.to_vec();
-    sorted.sort_unstable();
-    sorted[(sorted.len() * percent / 100).min(sorted.len() - 1)]
 }
 
 /// 攒够一秒打一行，然后把窗口清空。没有样本时什么也不打。
@@ -143,30 +117,23 @@ pub(crate) fn report_if_due() {
         if window.started.elapsed().as_millis() < 1000 {
             return;
         }
-        let queue_len = window.queue.len();
-        let present_len = window.present.len();
-        if queue_len == 0 && present_len == 0 && window.dropped == 0 {
+        if window.queue.is_empty() && window.present.is_empty() && window.dropped == 0 {
             window.started = Instant::now();
             return;
         }
         let line = format!(
             "[input] queue n={} p50={} p90={} max={}us | present n={} p50={} p90={} max={}us dropped={}",
-            queue_len,
-            percentile(&window.queue, 50),
-            percentile(&window.queue, 90),
-            window.queue_max,
-            present_len,
-            percentile(&window.present, 50),
-            percentile(&window.present, 90),
-            window.present_max,
+            window.queue.len(),
+            window.queue.percentile(50),
+            window.queue.percentile(90),
+            window.queue.maximum(),
+            window.present.len(),
+            window.present.percentile(50),
+            window.present.percentile(90),
+            window.present.maximum(),
             window.dropped
         );
-        window.queue.clear();
-        window.present.clear();
-        window.queue_max = 0;
-        window.present_max = 0;
-        window.dropped = 0;
-        window.started = Instant::now();
+        *window = Window::default();
         drop(window);
         crate::log_line(&line);
     });

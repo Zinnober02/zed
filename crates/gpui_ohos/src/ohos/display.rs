@@ -4,11 +4,11 @@ use uuid::Uuid;
 
 use crate::{Bounds, DisplayId, Pixels, PlatformDisplay, Result, point, px, size};
 
-/// The OHOS display.
-///
-/// The system-reported default display is unreliable on this 2in1 device (it
-/// reports a portrait 1260x2719 panel while the real panel is 3120x2080), so we
-/// derive the display bounds from the XComponent surface size instead.
+/// 这台 2in1 的面板尺寸，设备像素。系统的默认显示器报的是竖屏 1260x2719，所以显示器的
+/// 边界按 XComponent surface 的尺寸算，拿不到 surface 时用这个值。
+pub(crate) const DEFAULT_PANEL: (u32, u32) = (3120, 2080);
+
+/// The OHOS display, whose bounds follow the XComponent surface size.
 #[derive(Clone)]
 pub(crate) struct OhosDisplay {
     id: DisplayId,
@@ -24,7 +24,10 @@ impl OhosDisplay {
                 size(px(width_px as f32 / scale), px(height_px as f32 / scale)),
             )
         } else {
-            Bounds::new(point(px(0.0), px(0.0)), size(px(3120.0), px(2080.0)))
+            Bounds::new(
+                point(px(0.0), px(0.0)),
+                size(px(DEFAULT_PANEL.0 as f32), px(DEFAULT_PANEL.1 as f32)),
+            )
         };
         Self {
             id: DisplayId::new(0),

@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include <stdint.h>
+/* cpal 的 Linux 分支要 libasound，鸿蒙上没有这个库，符号只能在这里给出空实现。 */
 int snd_card_next(void) { return (int)-1; }
 int snd_ctl_card_info(void) { return (int)-1; }
 void snd_ctl_card_info_free(void) {  }
@@ -66,14 +67,30 @@ int snd_pcm_sw_params_set_start_threshold(void) { return (int)-1; }
 int snd_pcm_sw_params_set_tstamp_mode(void) { return (int)-1; }
 int snd_pcm_sw_params_set_tstamp_type(void) { return (int)-1; }
 long snd_pcm_writei(void) { return -1; }
+int snd_config_update(void) { return (int)-1; }
+int snd_config_update_free_global(void) { return (int)-1; }
+int snd_pcm_avail_delay(void) { return (int)-1; }
+int snd_pcm_format_physical_width(void) { return (int)-1; }
+int snd_pcm_hw_params_can_resume(void) { return (int)-1; }
+int snd_pcm_hw_params_copy(void) { return (int)-1; }
+int snd_pcm_hw_params_current(void) { return (int)-1; }
+int snd_pcm_hw_params_get_period_size_max(void) { return (int)-1; }
+int snd_pcm_hw_params_get_period_size_min(void) { return (int)-1; }
+int snd_pcm_hw_params_supports_audio_ts_type(void) { return (int)-1; }
+int snd_pcm_info(void) { return (int)-1; }
+int snd_pcm_info_get_stream(void) { return (int)-1; }
+int snd_pcm_resume(void) { return (int)-1; }
+int snd_pcm_state(void) { return (int)-1; }
+int snd_pcm_status_get_audio_htstamp(void) { return (int)-1; }
+int snd_pcm_status_get_state(void) { return (int)-1; }
+int snd_pcm_status_set_audio_htstamp_config(void) { return (int)-1; }
 
 /* ---- OHOS musl gaps ---------------------------------------------------- */
-/* musl has no robust mutexes; rustix references these but the startup path
-   never calls them. ENOTSUP = 95. */
+/* musl 没有 robust mutex，rustix 会引用这两个符号，ENOTSUP = 95。 */
 int pthread_mutexattr_setrobust(void) { return 95; }
 int pthread_mutex_consistent(void) { return 95; }
 
-/* Rust allocator/crypto/zstd integration hooks: weak elsewhere, unused here. */
+/* 分配器、OpenSSL 与 zstd 的钩子：别处是弱符号，这里没有实现。 */
 void *OPENSSL_memory_alloc(void) { return 0; }
 void OPENSSL_memory_free(void) { }
 size_t OPENSSL_memory_get_size(void) { return 0; }
@@ -84,8 +101,7 @@ void ZSTD_trace_decompress_begin(void) { }
 void ZSTD_trace_decompress_end(void) { }
 void sdallocx(void) { }
 
-/* libgcc unwinder entry points OHOS ships without; the cdylib registers its
-   frame info through these. */
+/* libgcc 展开器的入口，OHOS 不发这几个符号，cdylib 用它登记帧信息。 */
 void __register_frame_info(void *begin, void *object) { (void)begin; (void)object; }
 void __deregister_frame_info(void *begin) { (void)begin; }
 void __at_fini(void) { }
