@@ -10,9 +10,9 @@ use crate::backend::c;
 use crate::backend::conv::owned_fd;
 use crate::fd::{AsFd, BorrowedFd, OwnedFd};
 use crate::ffi::{CStr, CString};
-use crate::fs::{Mode, OFlags, fcntl_getfl, openat};
+use crate::fs::{fcntl_getfl, openat, Mode, OFlags};
 #[cfg(not(target_os = "vita"))]
-use crate::fs::{Stat, fstat};
+use crate::fs::{fstat, Stat};
 #[cfg(not(any(
     solarish,
     target_os = "haiku",
@@ -23,9 +23,9 @@ use crate::fs::{Stat, fstat};
     target_os = "vita",
     target_os = "wasi",
 )))]
-use crate::fs::{StatFs, fstatfs};
+use crate::fs::{fstatfs, StatFs};
 #[cfg(not(any(solarish, target_os = "vita", target_os = "wasi")))]
-use crate::fs::{StatVfs, fstatvfs};
+use crate::fs::{fstatvfs, StatVfs};
 use crate::io;
 #[cfg(not(any(target_os = "fuchsia", target_os = "vita", target_os = "wasi")))]
 #[cfg(feature = "process")]
@@ -37,7 +37,7 @@ use c::readdir as libc_readdir;
 use c::readdir64 as libc_readdir;
 use core::fmt;
 use core::ptr::NonNull;
-use libc_errno::{Errno, errno, set_errno};
+use libc_errno::{errno, set_errno, Errno};
 
 /// `DIR*`
 pub struct Dir {

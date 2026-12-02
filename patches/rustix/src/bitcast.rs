@@ -33,5 +33,7 @@ macro_rules! bitcast {
 /// Return a [`bitcast`] of the value of `$x.bits()`, where `$x` is a
 /// `bitflags` type.
 macro_rules! bitflags_bits {
-    ($x:expr) => {{ bitcast!($x.bits()) }};
+    ($x:expr) => {{
+        bitcast!($x.bits())
+    }};
 }

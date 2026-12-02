@@ -1,0 +1,16 @@
+# 提交前格式化暂存的 Rust 文件。
+#
+# 不传 --edition：rustfmt 读仓库的 rustfmt.toml，那份写的是 2024。按 2021 解析会把 let chain
+# 当成语法错误，整份文件格式化失败。
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "rustfmt"
+name = "rustfmt"
+language = "system"
+entry = "rustfmt"
+types = ["rust"]
+# patches/ 是上游 crate 的原文，重排会把几行补丁变成整个 crate 的差异。
+exclude = "^patches/"

@@ -94,8 +94,8 @@ pub(crate) const O_LARGEFILE: c_int = 0x2000;
     any(target_arch = "powerpc", target_arch = "powerpc64")
 ))]
 pub(crate) use {
-    TCGETS as TCGETS2, TCSETS as TCSETS2, TCSETSF as TCSETSF2, TCSETSW as TCSETSW2,
-    termios as termios2,
+    termios as termios2, TCGETS as TCGETS2, TCSETS as TCSETS2, TCSETSF as TCSETSF2,
+    TCSETSW as TCSETSW2,
 };
 
 // And PowerPC doesn't define `CIBAUD`, but it does define `IBSHIFT`, so we can
@@ -129,19 +129,19 @@ pub(super) use {blkcnt64_t as blkcnt_t, rlim64_t as rlim_t};
 // to the upstream libc crate and implement rustix's `statat` etc. with them.
 #[cfg(target_os = "aix")]
 pub(super) use {
-    RLIM_INFINITY, blksize64_t as blksize_t, fstat64 as fstat, fstatfs64 as fstatfs,
-    fstatvfs64 as fstatvfs, ftruncate64 as ftruncate, getrlimit64 as getrlimit, ino_t,
-    lseek64 as lseek, mmap, off64_t as off_t, openat, posix_fadvise64 as posix_fadvise, preadv,
-    pwritev, rlimit64 as rlimit, setrlimit64 as setrlimit, stat64at as fstatat, statfs64 as statfs,
-    statvfs64 as statvfs,
+    blksize64_t as blksize_t, fstat64 as fstat, fstatfs64 as fstatfs, fstatvfs64 as fstatvfs,
+    ftruncate64 as ftruncate, getrlimit64 as getrlimit, ino_t, lseek64 as lseek, mmap,
+    off64_t as off_t, openat, posix_fadvise64 as posix_fadvise, preadv, pwritev,
+    rlimit64 as rlimit, setrlimit64 as setrlimit, stat64at as fstatat, statfs64 as statfs,
+    statvfs64 as statvfs, RLIM_INFINITY,
 };
 #[cfg(any(linux_like, target_os = "hurd"))]
 pub(super) use {
-    RLIM64_INFINITY as RLIM_INFINITY, fstat64 as fstat, fstatat64 as fstatat, fstatfs64 as fstatfs,
-    fstatvfs64 as fstatvfs, ftruncate64 as ftruncate, getrlimit64 as getrlimit, ino64_t as ino_t,
-    lseek64 as lseek, mmap64 as mmap, off64_t as off_t, openat64 as openat,
-    posix_fadvise64 as posix_fadvise, rlimit64 as rlimit, setrlimit64 as setrlimit,
-    statfs64 as statfs, statvfs64 as statvfs,
+    fstat64 as fstat, fstatat64 as fstatat, fstatfs64 as fstatfs, fstatvfs64 as fstatvfs,
+    ftruncate64 as ftruncate, getrlimit64 as getrlimit, ino64_t as ino_t, lseek64 as lseek,
+    mmap64 as mmap, off64_t as off_t, openat64 as openat, posix_fadvise64 as posix_fadvise,
+    rlimit64 as rlimit, setrlimit64 as setrlimit, statfs64 as statfs, statvfs64 as statvfs,
+    RLIM64_INFINITY as RLIM_INFINITY,
 };
 #[cfg(apple)]
 pub(super) use {

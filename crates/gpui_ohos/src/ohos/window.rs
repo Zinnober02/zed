@@ -226,7 +226,9 @@ impl WindowShared {
             last_click_at: Cell::new(None),
             click_button: Cell::new(MouseButton::Left),
             click_count: Cell::new(0),
-            active: Cell::new(true),
+            // 窗口在宿主报出焦点之前不冒充活动窗口：同时有多个窗口自称活动时，
+            // 应用层挑活动窗口的函数只能按创建顺序随便取一个。
+            active: Cell::new(false),
             hidden: Cell::new(false),
             hovered: Cell::new(false),
             fullscreen: Cell::new(false),
@@ -947,18 +949,12 @@ impl PlatformWindow for OhosWindow {
     }
 
     fn activate(&self) {
-        self.shared.active.set(true);
+        // 已经处于活动状态的窗口再激活一次不会有状态变化，重绘要求得自己提出来。
         self.shared.require_present();
-        let mut callback = self
-            .shared
-            .callbacks
-            .borrow_mut()
-            .active_status_change
-            .take();
-        if let Some(cb) = callback.as_mut() {
-            cb(true);
-        }
-        self.shared.callbacks.borrow_mut().active_status_change = callback;
+        // 激活一个窗口就是别的窗口失去活动状态。只顾着把自己置真会留下两个同时活动的窗口，
+        // 而应用层按活动窗口决定动作归属时只会挑到其中一个。
+        let id = self.shared.id().to_string();
+        super::post(move |platform| platform.note_activation(&id));
     }
 
     fn is_active(&self) -> bool {

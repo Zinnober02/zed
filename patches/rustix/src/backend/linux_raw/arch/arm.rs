@@ -1,7 +1,7 @@
 //! arm Linux system calls.
 
 use crate::backend::reg::{
-    A0, A1, A2, A3, A4, A5, ArgReg, FromAsm, R0, RetReg, SyscallNumber, ToAsm as _,
+    ArgReg, FromAsm, RetReg, SyscallNumber, ToAsm as _, A0, A1, A2, A3, A4, A5, R0,
 };
 use core::arch::asm;
 

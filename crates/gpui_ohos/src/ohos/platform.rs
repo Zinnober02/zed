@@ -229,6 +229,28 @@ impl OhosPlatform {
     pub(crate) fn focused_surface(&self) -> Option<String> {
         self.registry.focused_surface.borrow().clone()
     }
+
+    /// 让这个 surface 的窗口成为活动窗口，其余窗口一律失去活动状态。
+    ///
+    /// 由应用发起的激活走这里。宿主报上来的焦点事件走 `note_focus`，再由帧处理应用；两条
+    /// 入口用同一条规则，活动窗口的取值才不会随入口不同而不同。
+    pub(crate) fn note_activation(&self, id: &str) {
+        self.apply_focus(id, true);
+    }
+
+    /// 应用一次焦点变化：活动的那个窗口是 `id` 时，其余窗口一律置为不活动。
+    fn apply_focus(&self, id: &str, active: bool) {
+        if active && !id.is_empty() {
+            for window in self.windows() {
+                window.set_active(window.id() == id);
+            }
+            return;
+        }
+        for window in self.route_targets(id) {
+            window.set_active(active);
+        }
+    }
+
     /// 宿主推上来的事件。
     ///
     /// 带记录的事件（焦点、悬停、窗口状态、窗口矩形、pick 应答、恢复目录）载荷是一份
@@ -911,15 +933,7 @@ impl OhosPlatform {
         super::log_line(&format!(
             "[gpui_ohos] input generation {generation} for {id}"
         ));
-        if active && !id.is_empty() {
-            for window in self.windows() {
-                window.set_active(window.id() == id);
-            }
-        } else {
-            for window in self.route_targets(&id) {
-                window.set_active(active);
-            }
-        }
+        self.apply_focus(&id, active);
     }
 
     /// Apply the hover changes queued by `handle_host_event`, in the order they arrived:
@@ -1469,10 +1483,23 @@ impl Platform for OhosPlatform {
     }
 
     fn active_window(&self) -> Option<AnyWindowHandle> {
-        let active = self
-            .windows()
-            .into_iter()
-            .find(|window| window.is_active())?;
+        let windows = self.windows();
+        // 宿主报的焦点是唯一由用户决定的来源，优先级最高。焦点事件到达之前，也就是应用刚
+        // 启动、窗口刚开出来那一段，活动标志还没人写，只能退回活动标志；这时若有两个以上
+        // 窗口同时自称活动，按创建顺序挑一个正是把项目送进第一个窗口的原因，所以那种情形
+        // 不报活动窗口。
+        let focused = self.focused_surface();
+        let active = match windows
+            .iter()
+            .find(|window| focused.as_deref() == Some(window.id()))
+        {
+            Some(window) => window,
+            None => {
+                let mut active_windows = windows.iter().filter(|window| window.is_active());
+                let window = active_windows.next()?;
+                active_windows.next().is_none().then_some(window)?
+            }
+        };
         self.registry
             .handles
             .borrow()
@@ -1531,6 +1558,11 @@ impl Platform for OhosPlatform {
             .map_or(false, |(first, _)| *first == shared.id())
         {
             shared.mark_primary();
+        }
+        // 应用启动时创建的第一个窗口就是用户眼前的那个：宿主还没报焦点事件之前，它是唯一
+        // 可以算作活动窗口的窗口，否则启动阶段那些按活动窗口定向的动作会进入全局分派。
+        if self.windows().is_empty() {
+            shared.set_active(true);
         }
         self.registry.windows.borrow_mut().push(shared.clone());
         // 主题在窗口存在之前就报过一次，宿主对没有对应页面的操作直接丢掉，所以有 surface

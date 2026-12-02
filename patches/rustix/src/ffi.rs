@@ -14,10 +14,10 @@ pub use std::os::raw::{
 #[cfg(not(windows))]
 #[cfg(all(feature = "alloc", not(feature = "std")))]
 pub use alloc::ffi::{CString, NulError};
-#[cfg(not(windows))]
-#[cfg(not(feature = "std"))]
-pub use core::ffi::{CStr, FromBytesWithNulError};
 #[cfg(not(feature = "std"))]
 pub use core::ffi::{
     c_char, c_int, c_long, c_longlong, c_short, c_uint, c_ulong, c_ulonglong, c_ushort, c_void,
 };
+#[cfg(not(windows))]
+#[cfg(not(feature = "std"))]
+pub use core::ffi::{CStr, FromBytesWithNulError};

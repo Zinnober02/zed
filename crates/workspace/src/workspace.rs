@@ -891,8 +891,11 @@ fn prompt_and_open_paths(
     create_new_window: bool,
     cx: &mut App,
 ) {
-    let workspace_window =
-        workspace_windows_for_location(&SerializedWorkspaceLocation::Local, cx).next();
+    // 用户此刻所在的那个窗口就是这次打开的目标。按创建顺序取第一个窗口会把项目送进
+    // 另一个窗口，覆盖掉它已经打开的项目。
+    let workspace_window = cx
+        .active_window()
+        .and_then(|window| window.downcast::<MultiWorkspace>());
 
     if let Some(workspace_window) = workspace_window {
         workspace_window

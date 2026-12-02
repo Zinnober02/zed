@@ -27,7 +27,7 @@ use super::io::errno::{
     try_decode_c_int, try_decode_c_uint, try_decode_raw_fd, try_decode_usize, try_decode_void,
     try_decode_void_star,
 };
-use super::reg::{ArgNumber, ArgReg, R0, RetReg, raw_arg};
+use super::reg::{raw_arg, ArgNumber, ArgReg, RetReg, R0};
 #[cfg(feature = "time")]
 use super::time::types::TimerfdClockId;
 #[cfg(any(feature = "thread", feature = "time"))]
@@ -779,7 +779,7 @@ impl<'a, Num: ArgNumber> From<(crate::net::SocketType, crate::net::SocketFlags)>
 {
     #[inline]
     fn from(pair: (crate::net::SocketType, crate::net::SocketFlags)) -> Self {
-        c_uint(pair.0.0 | pair.1.bits())
+        c_uint(pair.0 .0 | pair.1.bits())
     }
 }
 
