@@ -230,15 +230,13 @@ impl OhosPlatform {
         self.registry.focused_surface.borrow().clone()
     }
 
-    /// 让这个 surface 的窗口成为活动窗口，其余窗口一律失去活动状态。
-    ///
     /// 由应用发起的激活走这里。宿主报上来的焦点事件走 `note_focus`，再由帧处理应用；两条
     /// 入口用同一条规则，活动窗口的取值才不会随入口不同而不同。
     pub(crate) fn note_activation(&self, id: &str) {
         self.apply_focus(id, true);
     }
 
-    /// 应用一次焦点变化：活动的那个窗口是 `id` 时，其余窗口一律置为不活动。
+    /// 两条入口共用这一条规则。
     fn apply_focus(&self, id: &str, active: bool) {
         if active && !id.is_empty() {
             for window in self.windows() {
@@ -963,8 +961,6 @@ impl OhosPlatform {
             .count()
     }
 
-    /// 结束这一轮运行，前提是一个窗口都不剩。
-    ///
     /// 每个窗口都是同一个 ability 的一个实例，而最先启动的那个实例在它自己的窗口关掉时
     /// 就报 destroy，此时应用里还有别的窗口在跑；它的关闭处理会把所有窗口一起清掉。所以
     /// 只有窗口真的一个不剩时才交给应用的关闭处理，最后归零由 surface_destroyed 报，那个
@@ -1484,10 +1480,8 @@ impl Platform for OhosPlatform {
 
     fn active_window(&self) -> Option<AnyWindowHandle> {
         let windows = self.windows();
-        // 宿主报的焦点是唯一由用户决定的来源，优先级最高。焦点事件到达之前，也就是应用刚
-        // 启动、窗口刚开出来那一段，活动标志还没人写，只能退回活动标志；这时若有两个以上
-        // 窗口同时自称活动，按创建顺序挑一个正是把项目送进第一个窗口的原因，所以那种情形
-        // 不报活动窗口。
+        // 宿主报的焦点是唯一由用户决定的来源，优先级最高。退回活动标志时，两个以上窗口
+        // 同时自称活动就不报，按创建顺序挑一个会把动作送进第一个窗口。
         let focused = self.focused_surface();
         let active = match windows
             .iter()

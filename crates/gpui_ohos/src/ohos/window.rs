@@ -226,8 +226,7 @@ impl WindowShared {
             last_click_at: Cell::new(None),
             click_button: Cell::new(MouseButton::Left),
             click_count: Cell::new(0),
-            // 窗口在宿主报出焦点之前不冒充活动窗口：同时有多个窗口自称活动时，
-            // 应用层挑活动窗口的函数只能按创建顺序随便取一个。
+            // 宿主报出焦点之前不冒充活动窗口，否则多个窗口会同时自称活动。
             active: Cell::new(false),
             hidden: Cell::new(false),
             hovered: Cell::new(false),
@@ -949,10 +948,9 @@ impl PlatformWindow for OhosWindow {
     }
 
     fn activate(&self) {
-        // 已经处于活动状态的窗口再激活一次不会有状态变化，重绘要求得自己提出来。
+        // 再激活一次不改状态，重绘要求得自己提出来。
         self.shared.require_present();
-        // 激活一个窗口就是别的窗口失去活动状态。只顾着把自己置真会留下两个同时活动的窗口，
-        // 而应用层按活动窗口决定动作归属时只会挑到其中一个。
+        // 只顾着把自己置真会留下两个同时活动的窗口。
         let id = self.shared.id().to_string();
         super::post(move |platform| platform.note_activation(&id));
     }
@@ -1234,10 +1232,8 @@ fn scissor_for(
 ) -> Option<(i32, i32, u32, u32)> {
     // Every edge snaps to the nearest pixel rather than opening outwards: a
     // rounded quad is drawn as an interior plus four border strips whose clips
-    // abut, and a boundary that one side floors and the other ceils would make
-    // them overlap by a pixel. Two passes of a see-through colour there read as
-    // a brighter line along the interior, which showed up as a square outline
-    // across the middle of a round control.
+    // abut, and flooring one side while ceiling the other would overlap them by
+    // a pixel, drawing a see-through colour twice as a brighter line.
     let left = mask.bounds.origin.x.as_f32().round().max(0.0);
     let top = mask.bounds.origin.y.as_f32().round().max(0.0);
     let right = (mask.bounds.origin.x.as_f32() + mask.bounds.size.width.as_f32())
