@@ -2168,13 +2168,13 @@ fn stdout_is_a_pty() -> bool {
 /// 从宿主转来的命令行参数里解析，没有就用进程自己的。
 ///
 /// 鸿蒙上这个进程是 ability，argv 属于宿主，编辑器读不到用户敲的那几个词。宿主用 `aa start`
-/// 把参数取过来写进这个环境变量，参数之间用制表符分隔（路径里不会出现制表符，宿主侧也会
-/// 先把出现的制表符挡掉）。变量名带前缀，免得与用户环境里同名的变量撞上。
+/// 把参数取过来写进这个环境变量，参数之间用制表符分隔，参数自己的反斜杠与制表符写成
+/// `\\` 与 `\t`。变量名带前缀，免得与用户环境里同名的变量撞上。
 fn parse_args() -> Args {
     match std::env::var(LAUNCH_ARGS_ENV) {
         Ok(transferred) => {
             let mut argv = vec![String::from("zed")];
-            argv.extend(transferred.split('\t').map(|arg| arg.to_string()));
+            argv.extend(transferred.split('\t').map(unescape_arg));
             Args::parse_from(argv)
         }
         Err(std::env::VarError::NotPresent) => Args::parse(),
@@ -2187,6 +2187,31 @@ fn parse_args() -> Args {
 }
 
 const LAUNCH_ARGS_ENV: &str = "INKSTONE_LAUNCH_ARGS";
+
+/// 把宿主转义过的参数还原：`\\` 是反斜杠，`\t` 是制表符。
+///
+/// 只认这两个，其余位置的反斜杠原样留着：路径里出现别的组合比这两个常见，猜错会改掉用户
+/// 写的东西。
+fn unescape_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len());
+    let mut chars = arg.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('\\') => out.push('\\'),
+            Some('t') => out.push('\t'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "zed", disable_version_flag = true, max_term_width = 100)]
