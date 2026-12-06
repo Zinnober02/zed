@@ -92,6 +92,11 @@ pub(crate) mod event {
     /// That API is ArkTS only with no C one, so the page reports it, and the level is
     /// remembered here so `thermal_state` answers without a round trip.
     pub const THERMAL: i32 = 11;
+    /// 一个要交给编辑器打开的路径，参数是绝对路径。
+    ///
+    /// 应用已经在跑时又收到一个文件（「用其他应用打开」、或者带参数再启动一次），这时
+    /// 进程环境里的那份没人读了：编辑器只在启动时读它一次。所以这条走事件。
+    pub const OPEN_PATH: i32 = 12;
 }
 
 /// Function pointers implemented by the ArkTS host.

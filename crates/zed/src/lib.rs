@@ -2174,15 +2174,20 @@ fn parse_args() -> Args {
     match std::env::var(LAUNCH_ARGS_ENV) {
         Ok(transferred) => {
             let mut argv = vec![String::from("zed")];
-            // `zed` 命令有自己的开关（-n、-a、-e……），它们决定的是「交给哪个已有窗口」，
-            // 而这里每个窗口都是新的 ability 实例，那个选择已经做过了。留着它们会让解析失败，
-            // 而 clap 解析失败会直接退出进程，表现是启动即退。
-            argv.extend(
-                transferred
-                    .split('\t')
-                    .map(unescape_arg)
-                    .filter(|arg| !CLI_ONLY_FLAGS.contains(&arg.as_str())),
-            );
+            // `zed` 命令有自己的开关，它们决定的是「交给哪个已有窗口」或「打印什么然后退出」，
+            // 而这个进程自己就是一个窗口、也没有终端。留着它们会让解析失败，而 clap 解析失败
+            // 会直接退出进程，表现是启动即退。带值的开关连它的值一起丢：值留在那里会被当成
+            // 要打开的一个路径。
+            let mut rest = transferred.split('\t').map(unescape_arg);
+            while let Some(arg) = rest.next() {
+                if CLI_ONLY_FLAGS.contains(&arg.as_str()) {
+                    if CLI_ONLY_FLAGS_WITH_VALUE.contains(&arg.as_str()) {
+                        rest.next();
+                    }
+                    continue;
+                }
+                argv.push(arg);
+            }
             Args::parse_from(argv)
         }
         Err(std::env::VarError::NotPresent) => Args::parse(),
@@ -2194,7 +2199,7 @@ fn parse_args() -> Args {
     }
 }
 
-const LAUNCH_ARGS_ENV: &str = "INKSTONE_LAUNCH_ARGS";
+pub const LAUNCH_ARGS_ENV: &str = "INKSTONE_LAUNCH_ARGS";
 
 /// `zed` 命令有、编辑器进程没有的开关。
 ///
@@ -2215,7 +2220,14 @@ const CLI_ONLY_FLAGS: &[&str] = &[
     "-v",
     "--version",
     "--foreground",
+    "--zed",
+    "--debug-state",
+    "--completions",
+    "--uninstall",
 ];
+
+/// `CLI_ONLY_FLAGS` 里后面还跟一个值的那两个，丢掉开关时连值一起丢。
+const CLI_ONLY_FLAGS_WITH_VALUE: &[&str] = &["--zed", "--completions"];
 
 /// 把宿主转义过的参数还原：`\\` 是反斜杠，`\t` 是制表符。
 ///
@@ -2233,10 +2245,16 @@ fn unescape_arg(arg: &str) -> String {
             Some('\\') => out.push('\\'),
             Some('t') => out.push('\t'),
             Some(other) => {
+                // 发送端只会产生上面两种，走到这里说明那串数据写坏了。原样留着但要说一声：
+                // 静默留着会变成一个看起来正常的路径，打开的是另一个文件。
+                log::error!("unknown escape in a launch argument: {arg}");
                 out.push('\\');
                 out.push(other);
             }
-            None => out.push('\\'),
+            None => {
+                log::error!("a launch argument ends with a lone backslash: {arg}");
+                out.push('\\');
+            }
         }
     }
     out

@@ -422,6 +422,20 @@ impl OhosPlatform {
                     self.deliver_restore_folder();
                 }
             }
+            host::event::OPEN_PATH => {
+                if arg.is_empty() {
+                    super::vk::log("[gpui_ohos] open path event carries no path");
+                    return;
+                }
+                // 交给与「打开网址」同一条通道：那边的 OpenRequest 会按 file:// 前缀把它
+                // 认成路径，与启动参数走的是同一个打开动作。
+                let mut callback = self.open_urls.borrow_mut();
+                if let Some(callback) = callback.as_mut() {
+                    callback(vec![format!("file://{arg}")]);
+                } else {
+                    super::vk::log(&format!("[gpui_ohos] no open-urls callback; {arg} dropped"));
+                }
+            }
             host::event::PICK_RESULT => {
                 let Some((token, items)) = parse_picks(arg) else {
                     return;

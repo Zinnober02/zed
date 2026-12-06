@@ -31,13 +31,15 @@ fn system_shell() -> &'static str {
 /// The editor's cache, state and temp directories stay in the sandbox: the application
 /// cannot execute anything under the home directory until the user grants that, and
 /// language servers have to be executable.
-const OWNED_VARIABLES: [&str; 6] = [
+const OWNED_VARIABLES: [&str; 7] = [
     "HOME",
     "SHELL",
     "ZDOTDIR",
     "XDG_CACHE_HOME",
     "XDG_STATE_HOME",
     "TMPDIR",
+    // 用户 rc 里写一个同名的导出，宿主送来的那一份就被静默盖掉，日志里只有 adopted N。
+    zed::LAUNCH_ARGS_ENV,
 ];
 
 /// The application's own storage. Everything the editor writes lives below it.

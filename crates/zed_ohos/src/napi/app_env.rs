@@ -155,19 +155,16 @@ pub fn set_root_dir(path: &CStr) {
 /// 把宿主转来的命令行参数放进程环境，编辑器启动时从那里读。
 ///
 /// 这个进程是 ability，argv 属于宿主，用户敲的那几个词到不了编辑器。宿主从 `aa start` 的
-/// 参数里取出来，用制表符连成一串送进这里。参数里有制表符会被宿主先挡掉，所以这里不用再
-/// 分转义与分隔符。
+/// 参数里取出来送进这里，转义与分隔都在发送端做。
 pub fn set_launch_args(args: &CStr) {
     let value = args.to_bytes();
     log::info(
         log::Component::Env,
         &format!("setLaunchArgs {}", args.to_string_lossy()),
     );
-    set_environment(LAUNCH_ARGS_ENV, value);
+    // 名字只在 `zed` 那一处定义：两边各写一份，改一处就静默失效，编辑器当成没有参数启动。
+    set_environment(zed::LAUNCH_ARGS_ENV.as_bytes(), value);
 }
-
-/// 编辑器读这个变量，读法与写法的约定在 `zed::parse_args` 那边。
-const LAUNCH_ARGS_ENV: &[u8] = b"INKSTONE_LAUNCH_ARGS";
 
 /// 写一个环境变量；写不进去只记一行，因为后面那条判断（家目录能不能执行）才是要害。
 fn set_environment(name: &[u8], value: &[u8]) {
