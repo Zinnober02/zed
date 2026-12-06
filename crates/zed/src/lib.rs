@@ -212,7 +212,7 @@ pub fn run() {
     #[cfg(unix)]
     util::prevent_root_execution();
 
-    let args = Args::parse();
+    let args = parse_args();
 
     // `zed --askpass` Makes zed operate in nc/netcat mode for use with askpass
     #[cfg(not(target_os = "windows"))]
@@ -2164,6 +2164,29 @@ pub(crate) static FORCE_CLI_MODE: LazyLock<bool> = LazyLock::new(|| {
 fn stdout_is_a_pty() -> bool {
     !*FORCE_CLI_MODE && io::stdout().is_terminal()
 }
+
+/// 从宿主转来的命令行参数里解析，没有就用进程自己的。
+///
+/// 鸿蒙上这个进程是 ability，argv 属于宿主，编辑器读不到用户敲的那几个词。宿主用 `aa start`
+/// 把参数取过来写进这个环境变量，参数之间用制表符分隔（路径里不会出现制表符，宿主侧也会
+/// 先把出现的制表符挡掉）。变量名带前缀，免得与用户环境里同名的变量撞上。
+fn parse_args() -> Args {
+    match std::env::var(LAUNCH_ARGS_ENV) {
+        Ok(transferred) => {
+            let mut argv = vec![String::from("zed")];
+            argv.extend(transferred.split('\t').map(|arg| arg.to_string()));
+            Args::parse_from(argv)
+        }
+        Err(std::env::VarError::NotPresent) => Args::parse(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            // 不合法的 UTF-8 参数说明宿主那边写坏了，这时按没有参数启动而不是猜一个。
+            log::error!("the transferred launch arguments are not valid UTF-8");
+            Args::parse_from(vec![String::from("zed")])
+        }
+    }
+}
+
+const LAUNCH_ARGS_ENV: &str = "INKSTONE_LAUNCH_ARGS";
 
 #[derive(Parser, Debug)]
 #[command(name = "zed", disable_version_flag = true, max_term_width = 100)]

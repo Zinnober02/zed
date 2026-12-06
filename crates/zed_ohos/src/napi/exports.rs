@@ -76,6 +76,12 @@ fn set_root_dir(_env: Env, arguments: &[Argument]) -> Result<Outcome, &'static s
     Ok(Outcome::Nothing)
 }
 
+fn set_launch_args(_env: Env, arguments: &[Argument]) -> Result<Outcome, &'static str> {
+    let args = text(&arguments[0], 0, "SetLaunchArgs");
+    crate::napi::app_env::set_launch_args(args);
+    Ok(Outcome::Nothing)
+}
+
 fn home_exec_usable(_env: Env, _arguments: &[Argument]) -> Result<Outcome, &'static str> {
     Ok(Outcome::Boolean(crate::napi::app_env::home_exec_usable()))
 }
@@ -188,4 +194,5 @@ pub static EXPORTS: &[Export] = &[
     export!(HomeExecUsable, &[], home_exec_usable),
     export!(SurfaceResized, &[TEXT, UINT32, UINT32], surface_resized),
     export!(SetProbeFile, &[TEXT], set_probe_file),
+    export!(SetLaunchArgs, &[TEXT], set_launch_args),
 ];
