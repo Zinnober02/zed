@@ -2174,7 +2174,15 @@ fn parse_args() -> Args {
     match std::env::var(LAUNCH_ARGS_ENV) {
         Ok(transferred) => {
             let mut argv = vec![String::from("zed")];
-            argv.extend(transferred.split('\t').map(unescape_arg));
+            // `zed` 命令有自己的开关（-n、-a、-e……），它们决定的是「交给哪个已有窗口」，
+            // 而这里每个窗口都是新的 ability 实例，那个选择已经做过了。留着它们会让解析失败，
+            // 而 clap 解析失败会直接退出进程，表现是启动即退。
+            argv.extend(
+                transferred
+                    .split('\t')
+                    .map(unescape_arg)
+                    .filter(|arg| !CLI_ONLY_FLAGS.contains(&arg.as_str())),
+            );
             Args::parse_from(argv)
         }
         Err(std::env::VarError::NotPresent) => Args::parse(),
@@ -2187,6 +2195,27 @@ fn parse_args() -> Args {
 }
 
 const LAUNCH_ARGS_ENV: &str = "INKSTONE_LAUNCH_ARGS";
+
+/// `zed` 命令有、编辑器进程没有的开关。
+///
+/// 它们都在回答「交给哪个窗口」，而这个进程自己就是一个窗口。`-w`/`--wait` 与 `-v`/`--version`
+/// 在这里也没有意义：前者等不到，后者没有可打印的终端。
+const CLI_ONLY_FLAGS: &[&str] = &[
+    "-n",
+    "--new",
+    "-a",
+    "--add",
+    "-e",
+    "--existing",
+    "-r",
+    "--reuse",
+    "--classic",
+    "-w",
+    "--wait",
+    "-v",
+    "--version",
+    "--foreground",
+];
 
 /// 把宿主转义过的参数还原：`\\` 是反斜杠，`\t` 是制表符。
 ///
