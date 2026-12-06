@@ -438,7 +438,7 @@ pub fn install_panic_hook() {
         // 只凭文件为空无法断定有没有崩溃。下一次启动会把这份文件镜像进 hilog。
         match root_dir() {
             Some(root) => {
-                let path = format!("{root}/panics.log");
+                let path = format!("{root}/logs/panics.log");
                 match std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
