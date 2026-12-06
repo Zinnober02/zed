@@ -39,7 +39,7 @@ const OWNED_VARIABLES: [&str; 7] = [
     "XDG_STATE_HOME",
     "TMPDIR",
     // 用户 rc 里写一个同名的导出，宿主送来的那一份就被静默盖掉，日志里只有 adopted N。
-    zed::LAUNCH_ARGS_ENV,
+    zed_app::LAUNCH_ARGS_ENV,
 ];
 
 /// The application's own storage. Everything the editor writes lives below it.

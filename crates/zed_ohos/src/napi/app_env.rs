@@ -163,7 +163,7 @@ pub fn set_launch_args(args: &CStr) {
         &format!("setLaunchArgs {}", args.to_string_lossy()),
     );
     // 名字只在 `zed` 那一处定义：两边各写一份，改一处就静默失效，编辑器当成没有参数启动。
-    set_environment(zed::LAUNCH_ARGS_ENV.as_bytes(), value);
+    set_environment(zed_app::LAUNCH_ARGS_ENV.as_bytes(), value);
 }
 
 /// 写一个环境变量；写不进去只记一行，因为后面那条判断（家目录能不能执行）才是要害。
