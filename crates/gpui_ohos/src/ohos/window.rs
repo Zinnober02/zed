@@ -136,8 +136,7 @@ pub(crate) struct WindowShared {
     surface: Rc<RefCell<SurfaceState>>,
     bounds: RefCell<Bounds<Pixels>>,
     scale: Cell<f32>,
-    /// 上次报给宿主的标题栏高度（设备像素）。行高随字号变，绘制每帧都会来问一次，
-    /// 这一格用来把重复的上报挡掉。
+    /// 上次报给宿主的标题栏高度（设备像素），用来挡掉重复的上报。
     reported_title_bar_height: Cell<Option<f32>>,
     display: OhosDisplay,
     input_handler: RefCell<Option<PlatformInputHandler>>,
@@ -256,6 +255,24 @@ impl WindowShared {
 
     pub(crate) fn id(&self) -> &str {
         &self.id
+    }
+
+    /// 把标题栏的行高告诉宿主，值变了才发。
+    ///
+    /// 系统三键排在一条由应用指定高度的带子里，那条带子要和这一行一样高，两边的中心才
+    /// 重合。行高随用户改字号而变，所以每次绘制比一次，值没变时只做一次比较。
+    fn report_title_bar_height(&self) {
+        let Some(logical) = super::with_current(|platform| platform.title_bar_height()).flatten()
+        else {
+            return;
+        };
+        let wanted = logical * self.scale.get();
+        let last = self.reported_title_bar_height.get();
+        if last.is_some_and(|previous: f32| (previous - wanted).abs() < 0.5) {
+            return;
+        }
+        self.reported_title_bar_height.set(Some(wanted));
+        host::window_op_for(self.id(), host::op::SET_TITLE_BAR, &format!("{wanted:.0}"));
     }
 
     pub(crate) fn mark_primary(&self) {
@@ -651,6 +668,7 @@ impl WindowShared {
         if self.closed.get() || !self.ensure_renderer() {
             return;
         }
+        self.report_title_bar_height();
         take_benchmark_frame();
         let frame = self.frame_count.get() + 1;
         self.frame_count.set(frame);
@@ -905,20 +923,6 @@ impl PlatformWindow for OhosWindow {
 
     fn scale_factor(&self) -> f32 {
         self.shared.scale.get()
-    }
-
-    fn set_title_bar_height(&self, height: Pixels) {
-        // 宿主把系统三键排在一条由它指定高度的带子里，那条带子要高得和这一行一样，
-        // 两边的中心才重合。换成设备像素发出去，宿主用 px2vp 折成 vp，屏幕密度由
-        // 那一侧负责。
-        let wanted = height.as_f32() * self.shared.scale.get();
-        let last = self.shared.reported_title_bar_height.get();
-        if last.is_some_and(|previous: f32| (previous - wanted).abs() < 0.5) {
-            return;
-        }
-        self.shared.reported_title_bar_height.set(Some(wanted));
-        let id = self.shared.id();
-        host::window_op_for(id, host::op::SET_TITLE_BAR, &format!("{wanted:.0}"));
     }
 
     fn appearance(&self) -> WindowAppearance {

@@ -7880,7 +7880,9 @@ dependencies = [
  "parking_lot",
  "raw-window-handle",
  "serde_json",
+ "settings",
  "smallvec",
+ "theme_settings",
  "uuid",
 ]
 

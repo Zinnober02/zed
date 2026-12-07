@@ -92,7 +92,7 @@ fn set_current(platform: &Rc<OhosPlatform>) {
     CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(platform));
 }
 
-fn with_current<R>(f: impl FnOnce(&Rc<OhosPlatform>) -> R) -> Option<R> {
+pub(crate) fn with_current<R>(f: impl FnOnce(&Rc<OhosPlatform>) -> R) -> Option<R> {
     CURRENT.with(|current| current.borrow().upgrade().map(|platform| f(&platform)))
 }
 

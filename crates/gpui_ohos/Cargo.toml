@@ -30,6 +30,9 @@ itertools.workspace = true
 log.workspace = true
 parking_lot.workspace = true
 smallvec.workspace = true
+# 标题栏的行高由字号决定，那一份设置在这里读得到，平台据此给系统三键定带高。
+settings.workspace = true
+theme_settings.workspace = true
 
 [build-dependencies]
 naga = { version = "29", features = ["wgsl-in", "spv-out"] }

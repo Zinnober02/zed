@@ -9,6 +9,8 @@ use std::{
 
 use anyhow::Result;
 use futures::channel::oneshot;
+use settings::Settings as _;
+use theme_settings::ThemeSettings;
 
 use crate::{
     Action, AnyWindowHandle, ApplicationHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
@@ -819,6 +821,19 @@ impl OhosPlatform {
 
     pub(crate) fn retain_application(&self, handle: ApplicationHandle) {
         *self.application.borrow_mut() = Some(handle);
+    }
+
+    /// 应用标题栏的行高，逻辑像素。
+    ///
+    /// 这个值就是 `platform_title_bar_height` 的算法：字号的 1.75 倍，下界 34。字号是
+    /// 用户可改的设置，所以在应用状态里读，不能在启动时算一次。
+    pub(crate) fn title_bar_height(&self) -> Option<f32> {
+        let application = self.application.borrow();
+        let handle = application.as_ref()?;
+        Some(handle.update(|cx| {
+            let font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
+            (1.75 * font_size.as_f32()).max(34.0f32)
+        }))
     }
 
     /// 放弃没人应答的选择，把等它的调用方放开。
