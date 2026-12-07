@@ -92,7 +92,7 @@ fn set_current(platform: &Rc<OhosPlatform>) {
     CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(platform));
 }
 
-pub(crate) fn with_current<R>(f: impl FnOnce(&Rc<OhosPlatform>) -> R) -> Option<R> {
+fn with_current<R>(f: impl FnOnce(&Rc<OhosPlatform>) -> R) -> Option<R> {
     CURRENT.with(|current| current.borrow().upgrade().map(|platform| f(&platform)))
 }
 
@@ -344,6 +344,9 @@ where
                 let gate = present_gate();
                 boot(&platform);
                 platform.launch();
+                // 应用起来了，主窗在 launch 里建好，句柄也已交回平台。此刻报一次，
+                // 宿主在窗口第一次显示之前就拿到行高，不必等第一帧。
+                platform.report_title_bar_height();
                 drop(gate);
             }
             inputmethod::attach();

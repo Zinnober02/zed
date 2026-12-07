@@ -441,10 +441,10 @@ impl PlatformAtlas for OhosAtlas {
             ));
         };
         let rect = alloc.rectangle;
-        // 分配器按档位向上取整高度（84 落进 32..127 那一档，取成 96），所以矩形比请求的
-        // 高。要用请求尺寸：绘制方把 tile 尺寸当图元尺寸铺开，取分配矩形会让图元比请求的
-        // 大一圈，图集里多出来的那几行是空白，整块图形于是被顶上去几个像素。上游两个后端
-        // 都用请求尺寸。
+        // etagere 的 `shelf_height` 把高度按档向上取整（84 归入 32..127 那一档，取成 96），
+        // 所以分配矩形比请求的高。要用请求尺寸：绘制方把 tile 尺寸当图元尺寸铺开，取分配
+        // 矩形会让图元比请求的大一圈，图集里多出来的那几行是空白，整块图形于是被顶上去
+        // 几个像素。上游三个后端（wgpu、windows、apple）都用请求尺寸。
         let bounds = Bounds {
             origin: point(DevicePixels(rect.min.x), DevicePixels(rect.min.y)),
             size: glyph_size,

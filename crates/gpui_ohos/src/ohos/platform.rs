@@ -80,6 +80,13 @@ pub(crate) struct WindowRegistry {
 /// 宿主在一次选择里最多给出的记录条数，与它的 `maxSelectNumber` 一致。
 const PICK_MAX_RECORDS: usize = 500;
 
+/// 标题栏行高是字号的这个倍数，下界是 34 逻辑像素。
+///
+/// 这两个数与 `crates/ui/src/utils/constants.rs` 的 `platform_title_bar_height` 同源：
+/// 那一份给窗口内部排版用，这一份给系统三键的装饰带用，改一处必须同时改另一处。
+const TITLE_BAR_HEIGHT_FACTOR: f32 = 1.75;
+const TITLE_BAR_HEIGHT_MIN: f32 = 34.0;
+
 /// 一次选择问出去之后等多久就不再认它。
 ///
 /// 选择器由用户操作，开着不关是正常的，这个期限只是上限：宿主对某次请求从不回事件
@@ -823,11 +830,6 @@ impl OhosPlatform {
         *self.application.borrow_mut() = Some(handle);
     }
 
-    /// 应用标题栏的行高，逻辑像素。
-    ///
-    /// 这个值就是 `platform_title_bar_height` 的算法：字号的 1.75 倍，下界 34。字号是
-    /// 用户可改的设置，所以在应用状态里读，不能在启动时算一次。
-    /// 把当前行高发给每个窗口，值没变时窗口自己会挡掉。
     pub(crate) fn report_title_bar_height(&self) {
         let Some(logical) = self.title_bar_height() else {
             return;
@@ -839,12 +841,13 @@ impl OhosPlatform {
         }
     }
 
+    /// 标题栏行高，逻辑像素。字号是用户可改的设置，所以在应用状态里读。
     pub(crate) fn title_bar_height(&self) -> Option<f32> {
         let application = self.application.borrow();
         let handle = application.as_ref()?;
         Some(handle.update(|cx| {
             let font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
-            (1.75 * font_size.as_f32()).max(34.0f32)
+            (TITLE_BAR_HEIGHT_FACTOR * font_size.as_f32()).max(TITLE_BAR_HEIGHT_MIN)
         }))
     }
 

@@ -48,10 +48,9 @@ pub(crate) mod op {
     /// The host runs it on the window's own thread, which is the only one allowed
     /// to touch the ArkUI node.
     pub const START_DRAG: i32 = 22;
-    /// 应用画的标题栏有多高，单位是设备像素。
+    /// How tall the title bar the application draws is, in device pixels.
     ///
-    /// 宿主拿这个数把系统三键那条装饰带调成一样高，两者的中心才对得上。行高随字号变
-    /// （`1.75 × rem_size`，下界 34 逻辑像素），所以它是会变的量，不能由宿主猜一个常量。
+    /// The host sizes the system decor strip to match it so both centers line up.
     pub const SET_TITLE_BAR: i32 = 23;
 }
 

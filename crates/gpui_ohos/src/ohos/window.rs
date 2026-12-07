@@ -137,7 +137,7 @@ pub(crate) struct WindowShared {
     bounds: RefCell<Bounds<Pixels>>,
     scale: Cell<f32>,
     /// 上次报给宿主的标题栏高度（设备像素），用来挡掉重复的上报。
-    reported_title_bar_height: Cell<Option<f32>>,
+    reported_title_bar_height: Cell<Option<i32>>,
     display: OhosDisplay,
     input_handler: RefCell<Option<PlatformInputHandler>>,
     callbacks: RefCell<WindowCallbacks>,
@@ -264,13 +264,14 @@ impl WindowShared {
     ///
     /// 调用点必须在应用状态之外：读字号要进 `App`，而在绘制里进会撞上正在进行的借用。
     pub(crate) fn report_title_bar_height(&self, logical: f32) {
-        let wanted = logical * self.scale.get();
-        let last = self.reported_title_bar_height.get();
-        if last.is_some_and(|previous: f32| (previous - wanted).abs() < 0.5) {
+        // 发出去的是整数，比较也用这个整数：拿浮点比、再各自取整，门限与实际发送量
+        // 就会不一致。
+        let wanted = (logical * self.scale.get()).round() as i32;
+        if self.reported_title_bar_height.get() == Some(wanted) {
             return;
         }
         self.reported_title_bar_height.set(Some(wanted));
-        host::window_op_for(self.id(), host::op::SET_TITLE_BAR, &format!("{wanted:.0}"));
+        host::window_op_for(self.id(), host::op::SET_TITLE_BAR, &wanted.to_string());
     }
 
     pub(crate) fn mark_primary(&self) {
