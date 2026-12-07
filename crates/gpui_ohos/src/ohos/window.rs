@@ -260,12 +260,10 @@ impl WindowShared {
     /// 把标题栏的行高告诉宿主，值变了才发。
     ///
     /// 系统三键排在一条由应用指定高度的带子里，那条带子要和这一行一样高，两边的中心才
-    /// 重合。行高随用户改字号而变，所以每次绘制比一次，值没变时只做一次比较。
-    fn report_title_bar_height(&self) {
-        let Some(logical) = super::with_current(|platform| platform.title_bar_height()).flatten()
-        else {
-            return;
-        };
+    /// 重合。行高随用户改字号而变，所以每帧比一次，值没变时只做一次比较。
+    ///
+    /// 调用点必须在应用状态之外：读字号要进 `App`，而在绘制里进会撞上正在进行的借用。
+    pub(crate) fn report_title_bar_height(&self, logical: f32) {
         let wanted = logical * self.scale.get();
         let last = self.reported_title_bar_height.get();
         if last.is_some_and(|previous: f32| (previous - wanted).abs() < 0.5) {
@@ -668,7 +666,6 @@ impl WindowShared {
         if self.closed.get() || !self.ensure_renderer() {
             return;
         }
-        self.report_title_bar_height();
         take_benchmark_frame();
         let frame = self.frame_count.get() + 1;
         self.frame_count.set(frame);

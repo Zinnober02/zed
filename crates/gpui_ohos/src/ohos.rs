@@ -686,6 +686,9 @@ fn tick_platform(platform: &Rc<OhosPlatform>) {
     for id in take_retired_surfaces() {
         platform.surface_destroyed(&id);
     }
+    // 标题栏的行高随字号变，宿主用它定系统三键那条带。读字号要进应用状态，而这一刻
+    // 帧循环手里没有它，正是能读的地方。
+    platform.report_title_bar_height();
     let ime_started = Instant::now();
     // 刚绑定成功的那一拍要把上下文推一遍：前一帧的快照还停在旧会话上，而 update_context
     // 见数据没变就不发，输入法手里于是没有文本与光标。

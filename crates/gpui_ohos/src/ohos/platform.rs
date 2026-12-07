@@ -827,6 +827,18 @@ impl OhosPlatform {
     ///
     /// 这个值就是 `platform_title_bar_height` 的算法：字号的 1.75 倍，下界 34。字号是
     /// 用户可改的设置，所以在应用状态里读，不能在启动时算一次。
+    /// 把当前行高发给每个窗口，值没变时窗口自己会挡掉。
+    pub(crate) fn report_title_bar_height(&self) {
+        let Some(logical) = self.title_bar_height() else {
+            return;
+        };
+        for window in self.registry.windows.borrow().iter() {
+            if !window.is_closed() {
+                window.report_title_bar_height(logical);
+            }
+        }
+    }
+
     pub(crate) fn title_bar_height(&self) -> Option<f32> {
         let application = self.application.borrow();
         let handle = application.as_ref()?;
