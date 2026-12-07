@@ -235,6 +235,9 @@ impl Render for PlatformTitleBar {
         let supported_controls = window.window_controls();
         let decorations = window.window_decorations();
         let height = platform_title_bar_height(window);
+        // 系统把窗口按钮排在一条由应用指定高度的带子里，那条带子要和这一行一样高，
+        // 两边的中心才对得上。行高随字号变，所以每次绘制报一次，后端自己去重。
+        window.set_title_bar_height(height);
         let titlebar_color = self.title_bar_color(window, cx);
         let close_action = Box::new(workspace::CloseWindow);
         let children = mem::take(&mut self.children);

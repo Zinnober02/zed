@@ -1323,6 +1323,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn resize(&mut self, size: Size<Pixels>);
     fn scale_factor(&self) -> f32;
+
+    /// How tall the title bar drawn alongside the platform's own window controls is.
+    ///
+    /// Backends that draw those controls themselves have nothing to do here; one whose
+    /// controls sit in a band the system sizes needs the height to center them.
+    fn set_title_bar_height(&self, _height: Pixels) {}
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
     fn mouse_position(&self) -> Point<Pixels>;

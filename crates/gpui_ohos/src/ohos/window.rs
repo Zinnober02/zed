@@ -136,6 +136,9 @@ pub(crate) struct WindowShared {
     surface: Rc<RefCell<SurfaceState>>,
     bounds: RefCell<Bounds<Pixels>>,
     scale: Cell<f32>,
+    /// 上次报给宿主的标题栏高度（设备像素）。行高随字号变，绘制每帧都会来问一次，
+    /// 这一格用来把重复的上报挡掉。
+    reported_title_bar_height: Cell<Option<f32>>,
     display: OhosDisplay,
     input_handler: RefCell<Option<PlatformInputHandler>>,
     callbacks: RefCell<WindowCallbacks>,
@@ -215,6 +218,7 @@ impl WindowShared {
             surface,
             bounds: RefCell::new(bounds),
             scale: Cell::new(scale),
+            reported_title_bar_height: Cell::new(None),
             display: OhosDisplay::new(w, h, scale),
             input_handler: RefCell::new(None),
             callbacks: RefCell::new(WindowCallbacks::default()),
@@ -901,6 +905,20 @@ impl PlatformWindow for OhosWindow {
 
     fn scale_factor(&self) -> f32 {
         self.shared.scale.get()
+    }
+
+    fn set_title_bar_height(&self, height: Pixels) {
+        // 宿主把系统三键排在一条由它指定高度的带子里，那条带子要高得和这一行一样，
+        // 两边的中心才重合。换成设备像素发出去，宿主用 px2vp 折成 vp，屏幕密度由
+        // 那一侧负责。
+        let wanted = height.as_f32() * self.shared.scale.get();
+        let last = self.shared.reported_title_bar_height.get();
+        if last.is_some_and(|previous: f32| (previous - wanted).abs() < 0.5) {
+            return;
+        }
+        self.shared.reported_title_bar_height.set(Some(wanted));
+        let id = self.shared.id();
+        host::window_op_for(id, host::op::SET_TITLE_BAR, &format!("{wanted:.0}"));
     }
 
     fn appearance(&self) -> WindowAppearance {

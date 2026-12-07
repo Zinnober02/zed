@@ -48,6 +48,11 @@ pub(crate) mod op {
     /// The host runs it on the window's own thread, which is the only one allowed
     /// to touch the ArkUI node.
     pub const START_DRAG: i32 = 22;
+    /// 应用画的标题栏有多高，单位是设备像素。
+    ///
+    /// 宿主拿这个数把系统三键那条装饰带调成一样高，两者的中心才对得上。行高随字号变
+    /// （`1.75 × rem_size`，下界 34 逻辑像素），所以它是会变的量，不能由宿主猜一个常量。
+    pub const SET_TITLE_BAR: i32 = 23;
 }
 
 /// 问宿主的那些问题。答案是一份 JSON 文档，形状按 op 写在各条常量上。

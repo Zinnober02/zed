@@ -2913,6 +2913,15 @@ impl Window {
         self.platform_window.request_decorations(decorations);
     }
 
+    /// Tell the platform how tall the title bar it draws alongside our own is.
+    ///
+    /// Platforms that draw their own title bar ignore this. A platform whose window
+    /// controls live in a band the system lays out needs it to line those controls up
+    /// with the title bar we draw ourselves.
+    pub fn set_title_bar_height(&self, height: Pixels) {
+        self.platform_window.set_title_bar_height(height);
+    }
+
     /// Set the exclusive zone for a layer-shell surface: how much screen space it
     /// reserves so other surfaces avoid occluding it (e.g. a panel reserving space).
     /// Positive values reserve that distance from the anchored edge, 0 lets the
