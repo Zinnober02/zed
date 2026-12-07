@@ -735,9 +735,15 @@ impl OhosTextSystemState {
                 continue;
             }
 
+            // `glyph.y` 只是基线网格上的位置，cosmic-text 把一部分纵向修正放在 `y_offset`
+            // 里（`Shaping::Advanced` 下形如声调、组合符号的位移）。省掉它，这些字形就回到
+            // 网格位置，与同一行里没有偏移的图形错开几个像素。上游两个后端都把它算进去。
             let shaped_glyph = ShapedGlyph {
                 id: GlyphId(glyph.glyph_id as u32),
-                position: point(glyph.x.into(), glyph.y.into()),
+                position: point(
+                    (glyph.x + glyph.x_offset * f32::from(font_size)).into(),
+                    (glyph.y - glyph.y_offset * f32::from(font_size)).into(),
+                ),
                 index: glyph.start,
                 is_emoji,
             };
